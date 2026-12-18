@@ -15,6 +15,13 @@
       "when": 1797417021599,
       "tag": "0001_nervous_dorian_gray",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1797590918247,
+      "tag": "0002_crm_workspace_state",
+      "breakpoints": true
     }
   ]
 }

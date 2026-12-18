@@ -46,6 +46,14 @@ export const workspaceSettings = mysqlTable("workspace_settings", {
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 
+/** Shared document for the quote-first CRM interface; existing CRM tables are preserved. */
+export const crmWorkspaceState = mysqlTable("crm_workspace_state", {
+  id: int("id").autoincrement().primaryKey(),
+  revision: int("revision").default(1).notNull(),
+  state: json("state").$type<Record<string, unknown>>().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
 export const pipelines = mysqlTable("pipelines", {
   id: int("id").autoincrement().primaryKey(),
   name: varchar("name", { length: 120 }).notNull(),

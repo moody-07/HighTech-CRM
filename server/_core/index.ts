@@ -1,17 +1,22 @@
 import "dotenv/config";
 import express from "express";
 import { createServer } from "http";
+import next from "next";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
-import { serveStatic, setupVite } from "./vite";
+import { registerQuoteApi } from "../quoteApi";
 
 async function startServer() {
+  const dev = process.env.NODE_ENV !== "production";
+  const nextApp = next({ dev, dir: process.cwd() });
+  await nextApp.prepare();
+  const nextHandler = nextApp.getRequestHandler();
+
   const app = express();
   const server = createServer(app);
-  // Bound request payload sizes for JSON API calls and CSV imports
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
@@ -19,20 +24,17 @@ async function startServer() {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
   });
   registerOAuthRoutes(app);
-  // tRPC API
+  registerQuoteApi(app);
   app.use(
     "/api/trpc",
-    createExpressMiddleware({
-      router: appRouter,
-      createContext,
-    })
+    createExpressMiddleware({ router: appRouter, createContext })
   );
-  // development mode uses Vite, production mode uses static files
-  if (process.env.NODE_ENV === "development") {
-    await setupVite(app, server);
-  } else {
-    serveStatic(app);
-  }
+  app.use((req, res) => {
+    void nextHandler(req, res).catch(error => {
+      console.error("[Next.js] Request failed:", error instanceof Error ? error.message : "unknown error");
+      if (!res.headersSent) res.status(500).send("Application request failed");
+    });
+  });
 
   const port = Number(process.env.PORT || "3000");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
@@ -40,4 +42,4 @@ async function startServer() {
   server.listen(port, "0.0.0.0", () => console.log(`Server listening on port ${port}`));
 }
 
-startServer().catch(error => { console.error(error); process.exit(1); });
+startServer().catch(error => { console.error("Server startup failed:", error); process.exit(1); });

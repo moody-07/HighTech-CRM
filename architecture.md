@@ -48,3 +48,16 @@ Three distinct visual directions sampled before selecting:
   - `saved_views`: Persisted board/table layout, filter criteria, sort rules, and visible columns (including custom fields).
   - `domain_events`: Structured audit/webhook-ready event stream for record mutations, stage changes, schema updates, and preset switches.
 - **Deployment & Serving**: Single container (`Dockerfile`, `pnpm build` -> `dist/index.js` + `dist/public`, health check at `GET /api/health`, port from `PORT` env).
+
+
+## Current Quote-First Implementation (supersedes the earlier Vite-only frontend description)
+
+- **Frontend:** Next.js 16 App Router, React 19, TypeScript, Tailwind CSS v4, and Lucide. The optional catch-all route provides the overview, opportunities, quotations, products, contacts, integrations, and workspace settings inside one responsive shell.
+- **Backend:** Node.js + Express 4 + TypeScript; existing OAuth and tRPC CRM APIs remain. New REST routes provide shared quotation workspace state and Power Automate integrations.
+- **Persistence:** Additive Drizzle/MySQL table `crm_workspace_state` stores the JSON workspace document and revision. Writes are authenticated and use a revision guard for concurrent changes.
+- **Auth and roles:** Existing Manus OAuth/session contract remains. Workspace admin is the site owner or project team admin; Editors/Viewers must be explicitly listed by email and activated. Workspace admin alone may modify the workspace name, members, product catalogue, and document defaults.
+- **Quote logic:** `shared/quoteMath.ts` calculates costs, FX conversion, markup, tax, and totals. Quote-level exchange rate and currency make calculations reproducible.
+- **Document generation:** SheetJS creates XLSX workbooks; jsPDF creates PDF files. User options control branding, field labels, and visibility.
+- **Automation:** Power Automate endpoints accept bearer key requests, apply subject filters server-side, deduplicate on Outlook message ID, and create shared opportunities. API auth uses the server-only secret `POWER_AUTOMATE_API_KEY`.
+- **Unconfigured external integrations:** QuickBooks and direct Outlook/Microsoft Graph connections require customer app credentials and tenant authorization. The current preview labels catalogue rows as examples and exposes the Power Automate bridge without claiming an OAuth connection.
+- **Serving:** A custom Express server listens on the existing project port and delegates frontend requests to Next.js while retaining API/OAuth routes. Production build is Next.js plus the TypeScript server bundle.

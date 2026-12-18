@@ -42,3 +42,19 @@ Deliver **Slate**, a neutral, database-backed, extensible CRM template that work
 8. **Workspace Access & Public Preview Safety**
    - Anonymous visitors can browse the full workspace read-only (Overview, Deals Board/Table, Contacts, Companies, Tasks, Schema & Settings, search, saved views, and CSV export) with zero login wall.
    - All write, delete, preset-reset, and CSV-import mutations require signing in as the workspace owner via Manus OAuth (`adminProcedure`), protecting the shared live preview database while giving remixers full ownership of their copied workspace.
+
+
+## Quote-First Product Revision (Current)
+
+This section supersedes the earlier Deals-first terminology and owner-only write model for the new quote workspace. The legacy relational Slate CRM remains available in its original backend endpoints; the current UI is the quote-first application.
+
+- **Opportunities:** Use Opportunities as the sales pipeline. Create manually or receive from Outlook through Power Automate. The server filters email subjects using admin-configured keywords and deduplicates incoming messages by message ID.
+- **Products:** Provide a selectable catalogue with QuickBooks-source and write-in products. Users can visually select catalog products for quote entry. The preview catalogue is illustrative until Intuit credentials and authorization are supplied.
+- **Quotations:** Each quote links an opportunity, customer/company, and contact. Bill To and Ship To are separately editable and exportable. Quote line items support QuickBooks/catalogue products or write-in items.
+- **Calculator:** Item costs are converted using the exchange rate saved on the quote; per-line markup, quantity, subtotal, tax, and grand total are calculated transparently in the selected quote currency.
+- **Timeline:** Every quote logs email, phone, message, and note activities with author and timestamp.
+- **Document output:** Browser-generated XLSX and PDF use editable Slate/Paper/Bold styles, uploaded logo, configurable field mappings, and optional Bill To, Ship To, SKU, unit-cost, markup, tax, and FX fields.
+- **Multi-user:** Manus OAuth is retained. Owner/platform team admins have admin access; other accounts must be added by email and activated in workspace membership settings. Editors can update opportunities/quotations; viewers are read-only. Only admins may change the workspace name, member roster, export defaults, and product catalogue.
+- **Power Automate API:** Bearer-key-protected REST endpoints list/create opportunities and ingest filtered Outlook messages. The key is server-only as `POWER_AUTOMATE_API_KEY`; endpoint and payload documentation is at `/api/power-automate/docs`.
+- **External services:** Direct QuickBooks and Microsoft Graph/Outlook OAuth are not connected until the customer provides application credentials and approves account consent. Power Automate is the Outlook ingestion bridge in this milestone.
+- **Data safety:** CRM workspace state is shared in Managed MySQL. The current public preview is read-only for unauthenticated users. Set deployment visibility/team access appropriately before using real customer data.
