@@ -1,0 +1,13 @@
+{
+  "routes": [
+    { "path": "/", "title": "Overview - Slate" },
+    { "path": "/deals", "title": "Pipelines - Slate" },
+    { "path": "/deals/:id", "title": "Deal Detail - Slate" },
+    { "path": "/contacts", "title": "Contacts - Slate" },
+    { "path": "/contacts/:id", "title": "Contact Detail - Slate" },
+    { "path": "/companies", "title": "Companies - Slate" },
+    { "path": "/companies/:id", "title": "Company Detail - Slate" },
+    { "path": "/tasks", "title": "Tasks - Slate" },
+    { "path": "/settings", "title": "Workspace & Schema - Slate" }
+  ]
+}
