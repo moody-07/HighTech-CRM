@@ -230,6 +230,7 @@ export type QuoteLayoutElement = {
   tableAlternateRowColor?: string;
   tableBorderColor?: string;
   tableShowOuterBorder?: boolean;
+  tableAutoRowHeight?: boolean;
   tableShowRowBorders?: boolean;
   tableShowColumnBorders?: boolean;
   totalRows?: QuoteTotalRow[];

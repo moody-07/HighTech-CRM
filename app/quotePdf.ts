@@ -397,12 +397,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
-  const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number) => {
+  const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number, startLine = 0, continuation = false) => {
     const originalColumns = element.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
     const columns = columnsForPage(element);
-    if (!columns.length) return { nextIndex: items.length };
+    if (!columns.length) return { nextIndex: items.length, nextLine: 0 };
     const height = hOf(element.height);
-    const rowHeight = Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
+    const baseHeight = Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
     const originalWidths = element.columnWidths?.length === originalColumns.length ? element.columnWidths : originalColumns.map(() => 100 / originalColumns.length);
     const rawWidths = columns.map(column => Math.max(1, column.index < 0 ? 12 : originalWidths[column.index] ?? 1));
@@ -410,21 +410,27 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const widths = rawWidths.map(value => width * value / widthSum);
     const color = element.tableHeaderBackground ?? element.background ?? brandColor;
     const textColor = element.tableHeaderColor ?? "#ffffff";
-    const drawHeader = (yPos: number) => {
-      doc.setFillColor(color === "transparent" ? brandColor : color); doc.rect(x, yPos, width, rowHeight, "F");
-      const headerFont = fontName(element.fontFamily);
-      doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
-      doc.setFontSize(Math.max(5.2, element.fontSize));
-      doc.setTextColor(textColor);
-      let cellX = x;
-      columns.forEach((column, columnIndex) => {
-        const label = column.binding === "unitPrice" || column.binding === "amount" ? `${column.label.trim().toUpperCase()} (${targetCurrency})` : column.label;
-        doc.text(doc.splitTextToSize(label, Math.max(1, widths[columnIndex] - 2)), cellX + 1, yPos + rowHeight * 0.68, { maxWidth: Math.max(1, widths[columnIndex] - 2) });
-        cellX += widths[columnIndex];
-      });
-      drawTableCellLines(element, x, yPos, width, rowHeight, widths);
-    };
-    const drawRow = (item: QuoteItem, itemIndex: number, yPos: number) => {
+    const auto = element.tableAutoRowHeight === true;
+    const fontSize = Math.max(5.2, element.fontSize);
+    const lineHeight = fontSize * doc.getLineHeightFactor() / doc.internal.scaleFactor;
+    const baseline = auto ? fontSize / doc.internal.scaleFactor + 1 : Math.min(baseHeight - 1, element.fontSize * 0.42);
+    const wrap = (value: string, col: number): string[] => doc.splitTextToSize(value, Math.max(1, widths[col] - 2));
+    const headerFont = fontName(element.fontFamily);
+    doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
+    doc.setFontSize(fontSize);
+    const headerLines = columns.map((column, col) => wrap(column.binding === "unitPrice" || column.binding === "amount"
+      ? `${column.label.trim().toUpperCase()} (${targetCurrency})` : column.label, col));
+    const headerHeight = auto ? Math.max(baseHeight, 2 + lineHeight * Math.max(...headerLines.map(lines => lines.length))) : baseHeight;
+    doc.setFillColor(color === "transparent" ? brandColor : color);
+    doc.rect(x, y, width, headerHeight, "F");
+    doc.setTextColor(textColor);
+    let headerX = x;
+    headerLines.forEach((lines, col) => {
+      doc.text(lines, headerX + 1, y + (auto ? baseline : baseHeight * 0.68));
+      headerX += widths[col];
+    });
+    drawTableCellLines(element, x, y, width, headerHeight, widths);
+    const drawRow = (item: QuoteItem, itemIndex: number, yPos: number, rowHeight: number, cells: string[][], firstLine: number) => {
       doc.setFillColor(itemIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
       doc.rect(x, yPos, width, rowHeight, "F");
       doc.setFont(fontName(element.fontFamily), "normal");
@@ -433,10 +439,10 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       let cellX = x;
       columns.forEach((column, columnIndex) => {
         const datasheetUrl = technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl : "";
-        const value = datasheetUrl ? "LINK" : itemValue(column.binding, item, itemIndex);
+        const lines = cells[columnIndex];
         const textX = cellX + 1;
-        const textY = yPos + Math.min(rowHeight - 1, element.fontSize * 0.42);
-        if (datasheetUrl) {
+        const textY = yPos + baseline;
+        if (datasheetUrl && firstLine === 0) {
           const linkWidth = Math.min(Math.max(1, widths[columnIndex] - 2), doc.getTextWidth("LINK"));
           doc.setTextColor("#0f4ba3");
           doc.text("LINK", textX, textY);
@@ -444,22 +450,39 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
           doc.setTextColor(element.color);
           doc.setDrawColor("#0f4ba3");
           doc.line(textX, textY + 0.35, textX + linkWidth, textY + 0.35);
-        } else {
-          doc.text(doc.splitTextToSize(value, Math.max(1, widths[columnIndex] - 2)), textX, textY, { maxWidth: Math.max(1, widths[columnIndex] - 2) });
+        } else if (lines.length) {
+          doc.text(lines, textX, textY);
         }
         cellX += widths[columnIndex];
       });
       drawTableCellLines(element, x, yPos, width, rowHeight, widths);
     };
-    drawHeader(y);
     let nextIndex = startIndex;
-    let yPos = y + rowHeight;
-    const limitY = y + height;
-    while (nextIndex < items.length && nextIndex - startIndex < maxRows && yPos + rowHeight <= limitY + 0.2) {
-      drawRow(items[nextIndex], nextIndex, yPos); yPos += rowHeight; nextIndex += 1;
+    let nextLine = startLine;
+    let yPos = y + headerHeight;
+    doc.setFont(fontName(element.fontFamily), "normal");
+    while (nextIndex < items.length && nextIndex - startIndex < maxRows) {
+      const item = items[nextIndex];
+      const cells = columns.map((column, col) => wrap(
+        technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? "LINK" : itemValue(column.binding, item, nextIndex), col));
+      const remaining = Math.max(1, ...cells.map(lines => lines.length)) - nextLine;
+      let count = remaining;
+      let rowHeight = auto ? Math.max(baseHeight, remaining * lineHeight + 2) : baseHeight;
+      const space = y + height - yPos;
+      if (rowHeight > space + 0.2) {
+        if (!auto || !continuation || nextIndex !== startIndex) break;
+        count = Math.min(remaining, Math.floor((space - 2) / lineHeight));
+        if (count < 1) throw new Error("Reduce the quotation table header size to leave room for an item row.");
+        rowHeight = count * lineHeight + 2;
+      }
+      drawRow(item, nextIndex, yPos, rowHeight, cells.map(lines => lines.slice(nextLine, nextLine + count)), nextLine);
+      yPos += rowHeight;
+      if (count < remaining) { nextLine += count; break; }
+      nextIndex++;
+      nextLine = 0;
     }
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
-    return { nextIndex };
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto ? yPos - y : height); }
+    return { nextIndex, nextLine };
   };
 
   const drawTotalsTable = (element: QuoteLayoutElement) => {
@@ -612,6 +635,18 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
+  const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
+    const auto = element.tableAutoRowHeight === true;
+    const tablePage = { ...element, x: auto ? element.x : 9.5, y: 16, width: auto ? element.width : 82, height: 75 };
+    const chunkSize = Math.max(1, Math.floor((pageHeight - 68) / 8));
+    let index = startIndex, line = 0;
+    while (index < quote.items.length) {
+      doc.addPage();
+      const result = drawTable(tablePage, quote.items, index, chunkSize, line, true);
+      index = result.nextIndex;
+      line = result.nextLine;
+    }
+  };
   for (const element of body) {
     if (element.kind === "table") {
       if (element.tableType === "totals") drawTotalsTable(element);
@@ -625,26 +660,23 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     } else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
     else drawTextElement(element);
   }
-  if (overflowTable) {
-    const chunkSize = Math.max(1, Math.floor((pageHeight - 46 - 22) / 8));
-    while (nextItemIndex < quote.items.length) {
-      doc.addPage();
-      const tablePage = { ...overflowTable, x: 9.5, y: 16, width: 82, height: 75, columnWidths: overflowTable.columnWidths };
-      const result = drawTable(tablePage, quote.items, nextItemIndex, chunkSize);
-      nextItemIndex = result.nextIndex;
-    }
-  }
+  if (overflowTable) continueTable(overflowTable, nextItemIndex);
   const page2Body = layout.filter(item => item.zone === "body" && item.pageNumber === 2 && isVisible(item)).sort((a, b) => a.y - b.y);
   if (page2Body.length > 0) {
     doc.addPage();
+    const overflow: { element: QuoteLayoutElement; index: number }[] = [];
     for (const element of page2Body) {
       if (element.kind === "table" && element.tableType === "totals") drawTotalsTable(element);
       else if (element.kind === "table" && element.tableType === "quoteInfo") drawQuoteInfoTable(element);
       else if (element.kind === "table" && element.tableType === "terms") drawTermsTable(element);
-      else if (element.kind === "table") drawTable(element, quote.items, 0, quote.items.length);
+      else if (element.kind === "table") {
+        const result = drawTable(element, quote.items, 0, quote.items.length);
+        if (element.tableAutoRowHeight && result.nextIndex < quote.items.length) overflow.push({ element, index: result.nextIndex });
+      }
       else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
       else drawTextElement(element);
     }
+    for (const { element, index } of overflow) continueTable(element, index);
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
