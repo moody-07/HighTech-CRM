@@ -27,6 +27,28 @@ const requireUser = t.middleware(async opts => {
 
 export const protectedProcedure = t.procedure.use(requireUser);
 
+export const workspaceMemberProcedure = t.procedure.use(
+  t.middleware(async opts => {
+    const { ctx, next } = opts;
+
+    if (!ctx.user) {
+      throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
+    }
+
+    if (!ctx.workspaceAccess?.canRead) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "An active workspace membership is required to view CRM data." });
+    }
+
+    return next({
+      ctx: {
+        ...ctx,
+        user: ctx.user,
+        workspaceAccess: ctx.workspaceAccess,
+      },
+    });
+  }),
+);
+
 export const adminProcedure = t.procedure.use(
   t.middleware(async opts => {
     const { ctx, next } = opts;

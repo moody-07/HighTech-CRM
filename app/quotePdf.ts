@@ -1,0 +1,877 @@
+import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
+import {
+  areQuotationAddressesSame,
+  HIGH_TECH_GROUP_DELIVERY_LAYOUT,
+  quantityToBeDelivered,
+  type CurrencyCode,
+  type QuoteItem,
+  type QuoteLayoutElement,
+  type Quotation,
+  type WorkspaceState,
+} from "@shared/quotes";
+
+type PdfFormat = "iqd" | "usd" | "technical";
+const MANROPE_FONTS = [
+  ["Manrope-Regular.ttf", "Manrope", "normal"],
+  ["Manrope-Bold.ttf", "Manrope", "bold"],
+  ["Manrope-SemiBold.ttf", "Manrope SemiBold", "normal"],
+  ["Manrope-Medium.ttf", "Manrope Medium", "normal"],
+  ["Manrope-Light.ttf", "Manrope Light", "normal"],
+  ["manrope-attached/Manrope-Attached-Regular.ttf", "Manrope Attached", "normal"],
+  ["manrope-attached/Manrope-Attached-Bold.ttf", "Manrope Attached", "bold"],
+  ["manrope-attached/Manrope-Attached-Medium.ttf", "Manrope Attached Medium", "normal"],
+  ["manrope-attached/Manrope-Attached-SemiBold.ttf", "Manrope Attached SemiBold", "normal"],
+  ["manrope-attached/Manrope-Attached-Light.ttf", "Manrope Attached Light", "normal"],
+] as const;
+
+const TECHNICAL_RESTRICTED = /\b(prices?|unit price|line totals?|amounts?|grand total|subtotal|tax(?:es)?|discounts?|costs?|markup|currency|exchange rate|usd|iqd|eur|gbp|payment)\b|[$€£]/i;
+
+const MONEY = (value: number, currency: CurrencyCode) => {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: currency === "IQD" ? 0 : 2 }).format(Number.isFinite(value) ? value : 0);
+  } catch {
+    return `${currency} ${Number(value || 0).toLocaleString()}`;
+  }
+};
+
+const isHttpUrl = (value: string) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const bytesToBase64 = (bytes: Uint8Array) => {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  return btoa(binary);
+};
+
+async function fetchDataUrl(url: string): Promise<string> {
+  if (url.startsWith("data:")) return url;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Unable to load document image: ${url}`);
+  const blob = await response.blob();
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Unable to read document image"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function resolveSupplierInfo(settings: WorkspaceState["settings"], quote: Quotation) {
+  const supplierName = settings.documentSupplierName?.trim() || settings.workspaceName?.trim() || "High Tech Group";
+  const contactName = settings.documentContactName?.trim() || quote.owner?.trim() || "";
+  const contactPhone = settings.documentContactPhone?.trim() || "";
+  const contactEmail = settings.documentContactEmail?.trim() || "";
+  const contactSummary = [supplierName, contactName, contactPhone, contactEmail].filter(Boolean).join(" · ");
+  return { supplierName, contactName, contactPhone, contactEmail, contactSummary };
+}
+
+function inferColumnBinding(label: string): string {
+  const key = label.trim().toLowerCase();
+  const aliases: Record<string, string> = {
+    "no.": "number",
+    "no": "number",
+    "#": "number",
+    "description": "description",
+    "part no.": "partNo",
+    "part no": "partNo",
+    "sku": "partNo",
+    "quantity": "quantity",
+    "qty": "quantity",
+    "unit": "unit",
+    "availability": "availability",
+    "warranty": "warranty",
+    "unit price": "unitPrice",
+    "amount": "amount",
+    "line total": "amount",
+    "discount": "discount",
+    "tax": "tax",
+    "supplier": "supplier",
+    "datasheet": "datasheet",
+    "unit cost": "unitCost",
+    "cost": "unitCost",
+    "markup": "markup",
+    "shipping cost": "shippingCost",
+    "qty to ship": "quantityToShip",
+    "qty to be shipped": "quantityToShip",
+    "quantity to ship": "quantityToShip",
+    "quantity to be shipped": "quantityToShip",
+    "qty shipped": "quantityShipped",
+    "quantity shipped": "quantityShipped",
+    "qty invoiced": "quantityInvoiced",
+    "quantity invoiced": "quantityInvoiced",
+  };
+  return aliases[key] ?? "description";
+}
+
+function isAuthorizationElement(element: QuoteLayoutElement): boolean {
+  const binding = element.kind === "field" ? element.binding.trim().toLowerCase() : "";
+  return element.id.includes("authorized") || binding === "authorized person" || /\bauthorized person\b/i.test(element.text);
+}
+
+function isSignatureElement(element: QuoteLayoutElement): boolean {
+  const binding = element.kind === "field" ? element.binding.trim().toLowerCase() : "";
+  return element.id.includes("signature") || binding === "signature" || /\bsignature\b/i.test(element.text);
+}
+
+function fontName(family: string): string {
+  if (family === "Manrope SemiBold" || family === "Manrope Medium" || family === "Manrope Light") return family;
+  if (family === "Manrope Attached SemiBold" || family === "Manrope Attached Medium" || family === "Manrope Attached Light") return family;
+  if (family === "times" || family === "courier") return family;
+  return family === "Manrope" || family === "Manrope Attached" ? family : "helvetica";
+}
+
+async function loadAssetsIntoPdf(doc: import("jspdf").jsPDF, layout: QuoteLayoutElement[], logoDataUrl: string) {
+  const imageCache = new Map<string, string>();
+  for (const element of layout) {
+    const url = element.imageDataUrl || element.imageUrl || (element.kind === "image" && element.text.toLowerCase().includes("logo") ? logoDataUrl : "");
+    if (element.kind === "image" && url && !imageCache.has(url)) {
+      try {
+        imageCache.set(url, await fetchDataUrl(url));
+      } catch {
+        /* Keep exporting if an optional image is unavailable. */
+      }
+    }
+  }
+  for (const [file, family, style] of MANROPE_FONTS) {
+    try {
+      const response = await fetch(`/fonts/${file}`);
+      if (!response.ok) continue;
+      const base64 = bytesToBase64(new Uint8Array(await response.arrayBuffer()));
+      doc.addFileToVFS(file, base64);
+      doc.addFont(file, family, style);
+    } catch {
+      /* Embedded-font fallback is Helvetica. */
+    }
+  }
+  return imageCache;
+}
+
+export async function createQuotationPdf(quote: Quotation, format: PdfFormat, settings: WorkspaceState["settings"]): Promise<void> {
+  const technical = format === "technical";
+  const targetCurrency: CurrencyCode = format === "iqd" ? "IQD" : "USD";
+  let conversionFactor = 1;
+  if (technical && !quote.items.some(item => isHttpUrl(item.datasheetUrl ?? ""))) {
+    throw new Error("Add a valid HTTP(S) datasheet link to at least one item line before generating the technical PDF.");
+  }
+  if (!technical) conversionFactor = quoteCurrencyConversionFactor(quote.currency, targetCurrency, quote.fxRate, quote.usdToIqdRate);
+
+  const { jsPDF } = await import("jspdf");
+  const fields = settings.exportFields;
+  const totals = calculateQuoteTotals(quote);
+  const optionalRows = quotePdfVisibility(quote);
+  const discountAmount = quote.items.reduce((sum, item) => sum + quoteLineTotal(item, quote.fxRate) * Math.max(0, item.lineDiscountPercent ?? 0) / 100, 0);
+  const showTax = !technical && fields.showTax && optionalRows.tax;
+  const showDiscount = !technical && fields.showDiscount && optionalRows.discount;
+  const supplier = resolveSupplierInfo(settings, quote);
+
+  const table = settings.quoteLayout.find(element => element.kind === "table" && element.tableType !== "totals" && element.tableType !== "quoteInfo" && element.tableType !== "terms");
+  const tableColumns = table?.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
+  const bindingFor = (element: QuoteLayoutElement, index: number, label: string) => element.columnBindings?.[index] ?? inferColumnBinding(label);
+
+  const itemColumnVisible = (key: string) => {
+    if (key === "number" || key === "partNo") return fields.showSku;
+    if (key === "description") return fields.showDescription;
+    if (key === "quantity") return fields.showQuantity;
+    if (key === "unit" || key === "datasheet") return true;
+    if (key === "availability") return fields.showAvailability;
+    if (key === "warranty") return fields.showWarranty;
+    if (key === "unitPrice") return fields.showUnitPrice;
+    if (key === "amount") return fields.showLineTotal;
+    if (key === "discount") return showDiscount;
+    if (key === "tax") return showTax;
+    if (key === "supplier") return fields.showSupplier;
+    if (key === "unitCost") return fields.showUnitCost;
+    if (key === "markup") return fields.showMarkup;
+    if (key === "shippingCost") return fields.showShippingCost;
+    if (key === "quantityToShip") return fields.showQuantityToShip;
+    if (key === "quantityShipped") return fields.showQuantityShipped;
+    if (key === "quantityInvoiced") return fields.showQuantityInvoiced;
+    return true;
+  };
+  const restrictedColumnBindings = new Set(["unitPrice", "amount", "discount", "tax", "unitCost", "markup", "shippingCost"]);
+  const columnsForPage = (element: QuoteLayoutElement) => {
+    const columns = element.columns ?? tableColumns;
+    const visible = columns.map((label, index) => ({ label, index, binding: bindingFor(element, index, label) })).filter(column => {
+      if (technical) return !restrictedColumnBindings.has(column.binding) && !TECHNICAL_RESTRICTED.test(column.label);
+      return itemColumnVisible(column.binding);
+    });
+    return technical && !visible.some(column => column.binding === "datasheet") ? [...visible, { label: "Datasheet", index: -1, binding: "datasheet" }] : visible;
+  };
+
+  const tableForOrientation = table ? columnsForPage(table) : [];
+  const orientation = settings.quotePdfOrientation === "auto" ? (tableForOrientation.length > 10 ? "landscape" : "portrait") : settings.quotePdfOrientation;
+  const doc = new jsPDF({ unit: "mm", format: "a4", orientation });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const layout = settings.quoteLayout;
+  const brandColor = settings.quoteAccentColor || "#183561";
+  const imageCache = await loadAssetsIntoPdf(doc, layout, settings.quoteLogoDataUrl);
+
+  const xOf = (value: number) => pageWidth * value / 100;
+  const yOf = (value: number) => pageHeight * value / 100;
+  const wOf = (value: number) => pageWidth * value / 100;
+  const hOf = (value: number) => pageHeight * value / 100;
+  const headerScale = settings.quoteHeaderHeight / 15;
+  const footerScale = settings.quoteFooterHeight / 10;
+  const yFor = (element: QuoteLayoutElement) => element.zone === "header"
+    ? element.y * headerScale
+    : element.zone === "footer"
+      ? 100 - settings.quoteFooterHeight + (element.y - 90) * footerScale
+      : element.y;
+  const heightFor = (element: QuoteLayoutElement) => element.zone === "header"
+    ? element.height * headerScale
+    : element.zone === "footer"
+      ? element.height * footerScale
+      : element.height;
+
+  const sameAddress = areQuotationAddressesSame(quote.billTo, quote.shipTo);
+  const addressText = sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}\n\nShip To\n${quote.shipTo}`;
+  const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
+
+  const resolveBinding = (name: string): string => {
+    const key = name.trim().toLowerCase();
+    const values: Record<string, string> = {
+      "quote number": quote.number,
+      "quote title": quote.title,
+      "customer name": quote.customer,
+      "client ref. / rfq": quote.clientReference ?? "",
+      "client reference": quote.clientReference ?? "",
+      "rfq": quote.clientReference ?? "",
+      "quickbooks quotation no.": quote.quickbooksQuoteNumber ?? "",
+      "quickbooks quote number": quote.quickbooksQuoteNumber ?? "",
+      "quickbooks quotation number": quote.quickbooksQuoteNumber ?? "",
+      "contact": quote.contact,
+      "contact email": quote.contactEmail,
+      "contact phone": quote.contactPhone ?? "",
+      "payment terms": quote.paymentTerms?.trim() ?? "",
+      "bill to": sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}`,
+      "ship to": sameAddress ? "" : `Ship To\n${quote.shipTo}`,
+      "customer address": addressText,
+      "quote date": new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(quote.createdAt)),
+      "delivery date": formattedToday,
+      "valid until": quote.validUntil,
+      "currency": targetCurrency,
+      "exchange rate": fields.showFxRate ? `1 USD = ${quote.fxRate.toLocaleString("en-US")} ${quote.currency}` : "",
+      "usd to iqd rate": fields.showFxRate ? `1 USD = ${quote.usdToIqdRate.toLocaleString("en-US")} IQD` : "",
+      "subtotal": MONEY(totals.subtotal * conversionFactor, targetCurrency),
+      "discount total": MONEY(discountAmount * conversionFactor, targetCurrency),
+      "tax total": MONEY(totals.taxAmount * conversionFactor, targetCurrency),
+      "grand total": MONEY(totals.total * conversionFactor, targetCurrency),
+      "prepared by": quote.owner,
+      "supplier name": supplier.supplierName,
+      "supplier contact name": supplier.contactName,
+      "supplier contact phone": supplier.contactPhone,
+      "supplier contact email": supplier.contactEmail,
+      "supplier contact information": supplier.contactSummary,
+      "datasheet": "",
+      "page number": `Page ${doc.getCurrentPageInfo().pageNumber} of ${doc.getNumberOfPages()}`,
+      "document heading": technical ? (settings.quoteTechnicalHeading || "TECHNICAL QUOTATION") : (settings.quoteDocumentHeading ? `${settings.quoteDocumentHeading} · ${targetCurrency}` : `Quotation · ${targetCurrency}`),
+      "authorized person": `${settings.quoteAuthorizedPersonLabel || "Authorized person"}: ____________________`,
+      "signature": `${settings.quoteSignatureLabel || "Signature"}: ____________________`,
+    };
+    return values[key] ?? name;
+  };
+
+  const isVisible = (element: QuoteLayoutElement) => {
+    if (isAuthorizationElement(element)) return Boolean(quote.showAuthorization);
+    if (isSignatureElement(element)) return Boolean(quote.showSignature);
+    const paymentTermsElement = element.id === "htg-term-payment-label" || element.id === "htg-term-payment" || (element.kind === "field" && element.binding.trim().toLowerCase() === "payment terms");
+    const paymentElement = element.id.startsWith("htg-payment-") || paymentTermsElement || (element.kind !== "table" && /payment details|payment terms/i.test(`${element.binding} ${element.text}`));
+    if (paymentElement && !settings.showPaymentDetails) return false;
+    if (paymentTermsElement && !quote.paymentTerms?.trim()) return false;
+    if (technical) {
+      if (element.conditional === "commercial") return false;
+      if (element.kind === "table" && element.tableType === "totals") return false;
+      if (element.kind !== "table" && (TECHNICAL_RESTRICTED.test(element.binding) || TECHNICAL_RESTRICTED.test(element.text))) return false;
+      return true;
+    }
+    if (element.technicalOnly) return false;
+    if (element.conditional === "technical") return false;
+    if (element.conditional === "discount" && (!optionalRows.discount || !showDiscount)) return false;
+    if (element.conditional === "tax" && (!optionalRows.tax || !showTax)) return false;
+    return true;
+  };
+
+  const setTextStyle = (element: QuoteLayoutElement) => {
+    const family = fontName(element.fontFamily);
+    const style = family === "times" || family === "courier" || family === "helvetica" || family === "Manrope Attached" ? (element.bold ? "bold" : "normal") : (family === "Manrope" && element.bold ? "bold" : "normal");
+    doc.setFont(family, style);
+    doc.setFontSize(Math.max(5, Math.min(36, element.fontSize)));
+    doc.setTextColor(element.color);
+  };
+
+  const drawTextElement = (element: QuoteLayoutElement) => {
+    const addressBinding = element.kind === "field" ? element.binding.trim().toLowerCase() : "";
+    if (element.kind === "field" && ["client ref. / rfq", "client reference", "rfq"].includes(addressBinding) && !quote.clientReference?.trim()) return;
+    if (sameAddress && addressBinding === "ship to") return;
+    const pairedShipTo = addressBinding === "bill to" && sameAddress
+      ? layout.find(candidate => candidate.kind === "field" && candidate.binding.trim().toLowerCase() === "ship to" && candidate.zone === element.zone && (candidate.pageNumber ?? 1) === (element.pageNumber ?? 1) && Math.abs(candidate.y - element.y) < 2 && candidate.x >= element.x)
+      : undefined;
+    const mergedWidth = pairedShipTo ? pairedShipTo.x + pairedShipTo.width - element.x : element.width;
+    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(mergedWidth), h = hOf(heightFor(element));
+    if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
+    const text = element.kind === "field" ? resolveBinding(element.binding) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
+    if (!text) return;
+    setTextStyle(element);
+    const align = element.align;
+    const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    doc.text(lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), { align, maxWidth: Math.max(1, w - 2) });
+  };
+
+  const drawImageOrShape = (element: QuoteLayoutElement) => {
+    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
+    if (element.kind === "shape") {
+      if (element.shapeType === "line") { doc.setDrawColor(element.color); doc.setLineWidth(0.25); doc.line(x, y, x + w, y); }
+      else if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
+      return;
+    }
+    const key = element.imageDataUrl || element.imageUrl || (element.text.toLowerCase().includes("logo") ? settings.quoteLogoDataUrl : "");
+    const data = key ? imageCache.get(key) : undefined;
+    if (!data) return;
+    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch { /* Ignore unsupported image data. */ }
+  };
+
+  const headerFooter = layout.filter(element => element.zone !== "body" && element.kind !== "table" && isVisible(element));
+  const drawBands = () => {
+    headerFooter.forEach(element => {
+      if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
+      else drawTextElement(element);
+    });
+  };
+
+  const itemValue = (binding: string, item: QuoteItem, index: number) => {
+    if (binding === "number") return String(index + 1);
+    if (binding === "partNo") return item.sku || "—";
+    if (binding === "description") return item.description || "—";
+    if (binding === "quantity") return String(item.quantity);
+    if (binding === "unit") return "pcs";
+    if (binding === "unitPrice") return MONEY(quoteUnitPrice(item, quote.fxRate) * conversionFactor, targetCurrency);
+    if (binding === "amount") return MONEY(quoteLineTotal(item, quote.fxRate) * conversionFactor, targetCurrency);
+    if (binding === "warranty") return item.warranty || "—";
+    if (binding === "availability") return item.availability || "—";
+    if (binding === "supplier") return [item.providerName, item.providerPhone].filter(Boolean).join(" · ") || "—";
+    if (binding === "datasheet") return isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl! : "—";
+    if (binding === "discount") return (item.lineDiscountPercent ?? 0) > 0 ? `${item.lineDiscountPercent}%` : "—";
+    if (binding === "tax") { const rate = item.lineTaxPercent ?? quote.taxPercent; return rate > 0 ? `${rate}%` : "—"; }
+    if (binding === "unitCost") return MONEY(item.unitCost * quote.fxRate * conversionFactor, targetCurrency);
+    if (binding === "markup") return `${item.markupPercent}%`;
+    if (binding === "shippingCost") return MONEY((item.shipCostPerUnit ?? 0) * item.quantity * conversionFactor, targetCurrency);
+    if (binding === "quantityToShip") return String(quantityToBeDelivered(item));
+    if (binding === "quantityShipped") return String(item.quantityShipped ?? 0);
+    if (binding === "quantityInvoiced") return String(item.quantityInvoiced ?? 0);
+    return "";
+  };
+
+  const visibleTotalRows = (element: QuoteLayoutElement) => (technical ? [] : element.totalRows ?? []).filter(row => {
+    if (row === "costSubtotal") return fields.showCostSubtotal;
+    if (row === "markupAmount") return fields.showMarkupAmount;
+    if (row === "subtotal") return fields.showSubtotal;
+    if (row === "discount") return fields.showDiscount && optionalRows.discount;
+    if (row === "tax") return fields.showTaxTotal && showTax;
+    if (row === "grandTotal") return fields.showGrandTotal;
+    return false;
+  });
+
+  const totalValue = (row: NonNullable<QuoteLayoutElement["totalRows"]>[number]) => {
+    if (row === "costSubtotal") return MONEY(totals.costSubtotal * conversionFactor, targetCurrency);
+    if (row === "markupAmount") return MONEY(totals.markupAmount * conversionFactor, targetCurrency);
+    if (row === "subtotal") return MONEY(totals.subtotal * conversionFactor, targetCurrency);
+    if (row === "discount") return MONEY(discountAmount * conversionFactor, targetCurrency);
+    if (row === "tax") return MONEY(totals.taxAmount * conversionFactor, targetCurrency);
+    return MONEY(totals.total * conversionFactor, targetCurrency);
+  };
+
+  const drawTableCellLines = (element: QuoteLayoutElement, x: number, y: number, width: number, height: number, columnWidths: number[]) => {
+    doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+    if (element.tableShowRowBorders !== false) doc.line(x, y + height, x + width, y + height);
+    if (element.tableShowColumnBorders !== false) {
+      let lineX = x;
+      columnWidths.slice(0, -1).forEach(cellWidth => { lineX += cellWidth; doc.line(lineX, y, lineX, y + height); });
+    }
+  };
+
+  const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number) => {
+    const originalColumns = element.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
+    const columns = columnsForPage(element);
+    if (!columns.length) return { nextIndex: items.length };
+    const height = hOf(element.height);
+    const rowHeight = Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
+    const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
+    const originalWidths = element.columnWidths?.length === originalColumns.length ? element.columnWidths : originalColumns.map(() => 100 / originalColumns.length);
+    const rawWidths = columns.map(column => Math.max(1, column.index < 0 ? 12 : originalWidths[column.index] ?? 1));
+    const widthSum = rawWidths.reduce((sum, value) => sum + value, 0);
+    const widths = rawWidths.map(value => width * value / widthSum);
+    const color = element.tableHeaderBackground ?? element.background ?? brandColor;
+    const textColor = element.tableHeaderColor ?? "#ffffff";
+    const drawHeader = (yPos: number) => {
+      doc.setFillColor(color === "transparent" ? brandColor : color); doc.rect(x, yPos, width, rowHeight, "F");
+      const headerFont = fontName(element.fontFamily);
+      doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
+      doc.setFontSize(Math.max(5.2, element.fontSize));
+      doc.setTextColor(textColor);
+      let cellX = x;
+      columns.forEach((column, columnIndex) => {
+        const label = column.binding === "unitPrice" || column.binding === "amount" ? `${column.label.trim().toUpperCase()} (${targetCurrency})` : column.label;
+        doc.text(doc.splitTextToSize(label, Math.max(1, widths[columnIndex] - 2)), cellX + 1, yPos + rowHeight * 0.68, { maxWidth: Math.max(1, widths[columnIndex] - 2) });
+        cellX += widths[columnIndex];
+      });
+      drawTableCellLines(element, x, yPos, width, rowHeight, widths);
+    };
+    const drawRow = (item: QuoteItem, itemIndex: number, yPos: number) => {
+      doc.setFillColor(itemIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
+      doc.rect(x, yPos, width, rowHeight, "F");
+      doc.setFont(fontName(element.fontFamily), "normal");
+      doc.setFontSize(Math.max(5.2, element.fontSize));
+      doc.setTextColor(element.color);
+      let cellX = x;
+      columns.forEach((column, columnIndex) => {
+        const datasheetUrl = technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl : "";
+        const value = datasheetUrl ? "LINK" : itemValue(column.binding, item, itemIndex);
+        const textX = cellX + 1;
+        const textY = yPos + Math.min(rowHeight - 1, element.fontSize * 0.42);
+        if (datasheetUrl) {
+          const linkWidth = Math.min(Math.max(1, widths[columnIndex] - 2), doc.getTextWidth("LINK"));
+          doc.setTextColor("#0f4ba3");
+          doc.text("LINK", textX, textY);
+          doc.link(cellX, yPos, widths[columnIndex], rowHeight, { url: datasheetUrl });
+          doc.setTextColor(element.color);
+          doc.setDrawColor("#0f4ba3");
+          doc.line(textX, textY + 0.35, textX + linkWidth, textY + 0.35);
+        } else {
+          doc.text(doc.splitTextToSize(value, Math.max(1, widths[columnIndex] - 2)), textX, textY, { maxWidth: Math.max(1, widths[columnIndex] - 2) });
+        }
+        cellX += widths[columnIndex];
+      });
+      drawTableCellLines(element, x, yPos, width, rowHeight, widths);
+    };
+    drawHeader(y);
+    let nextIndex = startIndex;
+    let yPos = y + rowHeight;
+    const limitY = y + height;
+    while (nextIndex < items.length && nextIndex - startIndex < maxRows && yPos + rowHeight <= limitY + 0.2) {
+      drawRow(items[nextIndex], nextIndex, yPos); yPos += rowHeight; nextIndex += 1;
+    }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
+    return { nextIndex };
+  };
+
+  const drawTotalsTable = (element: QuoteLayoutElement) => {
+    const rows = visibleTotalRows(element);
+    if (!rows.length) return;
+    const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
+    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [70, 30];
+    const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
+    const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
+    const rowHeight = height / rows.length;
+    rows.forEach((row, index) => {
+      const rowY = y + rowHeight * index;
+      const grandTotal = row === "grandTotal";
+      doc.setFillColor(grandTotal ? element.tableHeaderBackground ?? brandColor : element.tableTotalsBackground ?? "#ffffff");
+      doc.rect(x, rowY, width, rowHeight, "F");
+      const family = fontName(element.fontFamily);
+      const isBold = grandTotal || element.bold;
+      doc.setFont(family, (family === "Manrope" || family === "Manrope Attached" || family === "helvetica" || family === "times" || family === "courier") && isBold ? "bold" : "normal");
+      doc.setFontSize(Math.max(5.2, element.fontSize));
+      doc.setTextColor(grandTotal ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color);
+      const label = element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row]);
+      const amount = totalValue(row);
+      let cellX = x;
+      bindings.forEach((binding, colIndex) => {
+        const text = binding === "value" ? amount : label;
+        const align = binding === "value" ? "right" : "left";
+        const textX = align === "right" ? cellX + widths[colIndex] - 1 : cellX + 1;
+        doc.text(doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), textX, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), { align, maxWidth: Math.max(1, widths[colIndex] - 2) });
+        cellX += widths[colIndex];
+      });
+      drawTableCellLines(element, x, rowY, width, rowHeight, widths);
+    });
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
+  };
+
+  const quoteInfoLabels = {
+    quoteNumber: "Quotation No.",
+    quoteDate: "Date",
+    validUntil: "Valid until",
+    preparedBy: "Sales contact",
+    clientReference: "Client ref. / RFQ",
+    quickbooksQuoteNumber: "QuickBooks quotation no.",
+    currency: "Currency",
+    exchangeRate: "Exchange rate",
+  } as const;
+  const quoteInfoBindings = {
+    quoteNumber: "Quote Number",
+    quoteDate: "Quote Date",
+    validUntil: "Valid Until",
+    preparedBy: "Prepared By",
+    clientReference: "Client ref. / RFQ",
+    quickbooksQuoteNumber: "QuickBooks quotation no.",
+    currency: "Currency",
+    exchangeRate: "Exchange Rate",
+  } as const;
+
+  const drawQuoteInfoTable = (element: QuoteLayoutElement) => {
+    const rows = (element.quoteInfoRows ?? []).filter(row => !(technical && (row === "currency" || row === "exchangeRate")) && !(row === "clientReference" && !quote.clientReference?.trim()));
+    if (!rows.length) return;
+    const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
+    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [42, 58];
+    const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
+    const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
+    const rowHeight = height / rows.length;
+    rows.forEach((row, index) => {
+      const rowY = y + rowHeight * index;
+      doc.setFillColor(index % 2 === 1 ? element.tableTotalsBackground ?? "#f2f2f2" : element.background === "transparent" ? "#ffffff" : element.background);
+      doc.rect(x, rowY, width, rowHeight, "F");
+      const family = fontName(element.fontFamily);
+      doc.setFont(family, (family === "Manrope" || family === "Manrope Attached" || family === "helvetica" || family === "times" || family === "courier") && element.bold ? "bold" : "normal");
+      doc.setFontSize(Math.max(5.2, element.fontSize));
+      doc.setTextColor(element.tableTotalsTextColor ?? element.color);
+      const label = element.quoteInfoLabels?.[row]?.trim() || quoteInfoLabels[row];
+      const value = resolveBinding(quoteInfoBindings[row]);
+      let cellX = x;
+      bindings.forEach((binding, colIndex) => {
+        const text = binding === "value" ? value : label;
+        doc.text(doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX + 1, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), { maxWidth: Math.max(1, widths[colIndex] - 2) });
+        cellX += widths[colIndex];
+      });
+      drawTableCellLines(element, x, rowY, width, rowHeight, widths);
+    });
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
+  };
+
+  const drawTermsTable = (element: QuoteLayoutElement) => {
+    const rawRows = element.termsRows ?? [];
+    const rows = rawRows.filter(row => {
+      const isPayment = row.id === "payment" || row.binding?.trim().toLowerCase() === "payment terms" || /\bpayment\b/i.test(row.text);
+      if (isPayment && !settings.showPaymentDetails) return false;
+      if (row.binding?.trim().toLowerCase() === "payment terms" && !quote.paymentTerms?.trim()) return false;
+      if (technical && (TECHNICAL_RESTRICTED.test(row.text) || (row.binding && TECHNICAL_RESTRICTED.test(row.binding)))) return false;
+      return true;
+    });
+    if (!rows.length) return;
+    const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
+    const columns = element.columns?.length === 2 ? element.columns : ["No.", "Terms & Conditions"];
+    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "text"];
+    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [10, 90];
+    const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
+    const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
+    const headerHeight = 6.2;
+    const headerBg = element.tableHeaderBackground ?? brandColor;
+    const headerColor = element.tableHeaderColor ?? "#ffffff";
+    doc.setFillColor(headerBg === "transparent" ? brandColor : headerBg);
+    doc.rect(x, y, width, headerHeight, "F");
+    const headerFont = fontName(element.fontFamily);
+    doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
+    doc.setFontSize(Math.max(5.5, element.fontSize));
+    doc.setTextColor(headerColor);
+    let headX = x;
+    columns.forEach((col, colIndex) => {
+      doc.text(doc.splitTextToSize(col, Math.max(1, widths[colIndex] - 2)), headX + 1.2, y + headerHeight * 0.68, { maxWidth: Math.max(1, widths[colIndex] - 2) });
+      headX += widths[colIndex];
+    });
+    drawTableCellLines(element, x, y, width, headerHeight, widths);
+
+    let cursorY = y + headerHeight;
+    const lineHeightMm = Math.max(3.4, element.fontSize * 0.48);
+    doc.setFont(fontName(element.fontFamily), "normal");
+    doc.setFontSize(Math.max(5.5, element.fontSize));
+    rows.forEach((row, index) => {
+      const boundValue = row.binding ? resolveBinding(row.binding) : "";
+      const textContent = boundValue ? `${row.text.trim()} ${boundValue}`.trim() : row.text;
+      const cellLines = bindings.map((binding, colIndex) =>
+        doc.splitTextToSize(binding === "label" ? (row.label || String(index + 1)) : textContent, Math.max(2, widths[colIndex] - 2.4)),
+      );
+      const maxLineCount = Math.max(1, ...cellLines.map(lines => lines.length));
+      const rowHeight = Math.max(5.4, maxLineCount * lineHeightMm + 2.2);
+      doc.setFillColor(index % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
+      doc.rect(x, cursorY, width, rowHeight, "F");
+      doc.setTextColor(element.color);
+      let cellX = x;
+      cellLines.forEach((lines, colIndex) => {
+        doc.text(lines, cellX + 1.2, cursorY + lineHeightMm + 0.6, { maxWidth: Math.max(2, widths[colIndex] - 2.4) });
+        cellX += widths[colIndex];
+      });
+      drawTableCellLines(element, x, cursorY, width, rowHeight, widths);
+      cursorY += rowHeight;
+    });
+    if (element.tableShowOuterBorder !== false) {
+      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      doc.rect(x, y, width, cursorY - y);
+    }
+  };
+
+  doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : `Quotation ${targetCurrency}`}`, subject: quote.number });
+  const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
+  let overflowTable: QuoteLayoutElement | undefined;
+  let nextItemIndex = 0;
+  for (const element of body) {
+    if (element.kind === "table") {
+      if (element.tableType === "totals") drawTotalsTable(element);
+      else if (element.tableType === "quoteInfo") drawQuoteInfoTable(element);
+      else if (element.tableType === "terms") drawTermsTable(element);
+      else {
+        const result = drawTable(element, quote.items, 0, Math.max(1, Math.floor(hOf(element.height) / 5)));
+        nextItemIndex = result.nextIndex;
+        if (nextItemIndex < quote.items.length) overflowTable = element;
+      }
+    } else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
+    else drawTextElement(element);
+  }
+  if (overflowTable) {
+    const chunkSize = Math.max(1, Math.floor((pageHeight - 46 - 22) / 8));
+    while (nextItemIndex < quote.items.length) {
+      doc.addPage();
+      const tablePage = { ...overflowTable, x: 9.5, y: 16, width: 82, height: 75, columnWidths: overflowTable.columnWidths };
+      const result = drawTable(tablePage, quote.items, nextItemIndex, chunkSize);
+      nextItemIndex = result.nextIndex;
+    }
+  }
+  const page2Body = layout.filter(item => item.zone === "body" && item.pageNumber === 2 && isVisible(item)).sort((a, b) => a.y - b.y);
+  if (page2Body.length > 0) {
+    doc.addPage();
+    for (const element of page2Body) {
+      if (element.kind === "table" && element.tableType === "totals") drawTotalsTable(element);
+      else if (element.kind === "table" && element.tableType === "quoteInfo") drawQuoteInfoTable(element);
+      else if (element.kind === "table" && element.tableType === "terms") drawTermsTable(element);
+      else if (element.kind === "table") drawTable(element, quote.items, 0, quote.items.length);
+      else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
+      else drawTextElement(element);
+    }
+  }
+  for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
+  doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
+}
+
+export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<void> {
+  const requestedItems = quote.items
+    .map(item => ({ item, quantity: quantityToBeDelivered(item) }))
+    .filter(row => row.quantity > 0);
+  if (requestedItems.length === 0) {
+    throw new Error("Enter a quantity to be shipped on at least one line first.");
+  }
+
+  const { jsPDF } = await import("jspdf");
+  const layout = settings.deliveryLayout?.length ? settings.deliveryLayout : HIGH_TECH_GROUP_DELIVERY_LAYOUT;
+  const orientation = settings.deliveryPdfOrientation === "auto" ? "portrait" : settings.deliveryPdfOrientation;
+  const doc = new jsPDF({ unit: "mm", format: "a4", orientation });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const brandColor = settings.quoteAccentColor || "#183561";
+  const imageCache = await loadAssetsIntoPdf(doc, layout, settings.quoteLogoDataUrl);
+  const supplier = resolveSupplierInfo(settings, quote);
+
+  const headerHeight = settings.deliveryHeaderHeight || 15;
+  const footerHeight = settings.deliveryFooterHeight || 10;
+  const headerScale = headerHeight / 15;
+  const footerScale = footerHeight / 10;
+  const xOf = (value: number) => pageWidth * value / 100;
+  const yOf = (value: number) => pageHeight * value / 100;
+  const wOf = (value: number) => pageWidth * value / 100;
+  const hOf = (value: number) => pageHeight * value / 100;
+  const yFor = (element: QuoteLayoutElement) => element.zone === "header"
+    ? element.y * headerScale
+    : element.zone === "footer"
+      ? 100 - footerHeight + (element.y - 90) * footerScale
+      : element.y;
+  const heightFor = (element: QuoteLayoutElement) => element.zone === "header"
+    ? element.height * headerScale
+    : element.zone === "footer"
+      ? element.height * footerScale
+      : element.height;
+
+  const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
+  const shipToText = [quote.shipTo || quote.billTo, quote.contactPhone ? `Phone: ${quote.contactPhone}` : ""].filter(Boolean).join("\n");
+  const contactText = [quote.contact, quote.contactEmail, quote.contactPhone].filter(Boolean).join(" · ");
+
+  const resolveBinding = (name: string): string => {
+    const key = name.trim().toLowerCase();
+    const values: Record<string, string> = {
+      "quote number": quote.number,
+      "quote title": quote.title,
+      "customer name": quote.customer,
+      "client ref. / rfq": quote.clientReference ?? "",
+      "client reference": quote.clientReference ?? "",
+      "rfq": quote.clientReference ?? "",
+      "quickbooks quotation no.": quote.quickbooksQuoteNumber ?? "",
+      "contact": contactText || quote.contact,
+      "contact email": quote.contactEmail,
+      "contact phone": quote.contactPhone ?? "",
+      "bill to": shipToText,
+      "ship to": shipToText,
+      "customer address": shipToText,
+      "quote date": new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(quote.createdAt)),
+      "delivery date": formattedToday,
+      "valid until": quote.validUntil,
+      "prepared by": supplier.contactName,
+      "supplier name": supplier.supplierName,
+      "supplier contact name": supplier.contactName,
+      "supplier contact phone": supplier.contactPhone,
+      "supplier contact email": supplier.contactEmail,
+      "supplier contact information": supplier.contactSummary,
+      "page number": `Page ${doc.getCurrentPageInfo().pageNumber} of ${doc.getNumberOfPages()}`,
+      "document heading": settings.deliveryDocumentHeading?.trim() || "DELIVERY / TRANSPORT REQUEST",
+      "authorized person": `${settings.quoteAuthorizedPersonLabel || "Authorized person"}: ____________________`,
+      "signature": `${settings.quoteSignatureLabel || "Signature"}: ____________________`,
+    };
+    return values[key] ?? name;
+  };
+
+  const isVisible = (element: QuoteLayoutElement) => {
+    if (isAuthorizationElement(element)) return Boolean(quote.showAuthorization);
+    if (isSignatureElement(element)) return Boolean(quote.showSignature);
+    if (element.kind === "table" && element.tableType === "totals") return false;
+    if (element.conditional === "commercial" || element.conditional === "discount" || element.conditional === "tax") return false;
+    if (element.kind !== "table" && (TECHNICAL_RESTRICTED.test(element.binding) || TECHNICAL_RESTRICTED.test(element.text))) return false;
+    return true;
+  };
+
+  const drawTextElement = (element: QuoteLayoutElement) => {
+    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
+    if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
+    const text = element.kind === "field" ? resolveBinding(element.binding) : element.text;
+    if (!text) return;
+    const family = fontName(element.fontFamily);
+    const style = family === "times" || family === "courier" || family === "helvetica" || family === "Manrope Attached" ? (element.bold ? "bold" : "normal") : (family === "Manrope" && element.bold ? "bold" : "normal");
+    doc.setFont(family, style);
+    doc.setFontSize(Math.max(5, Math.min(36, element.fontSize)));
+    doc.setTextColor(element.color);
+    const align = element.align;
+    const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    doc.text(lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), { align, maxWidth: Math.max(1, w - 2) });
+  };
+
+  const drawImageOrShape = (element: QuoteLayoutElement) => {
+    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
+    if (element.kind === "shape") {
+      if (element.shapeType === "line") { doc.setDrawColor(element.color); doc.setLineWidth(0.25); doc.line(x, y, x + w, y); }
+      else if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
+      return;
+    }
+    const key = element.imageDataUrl || element.imageUrl || (element.text.toLowerCase().includes("logo") ? settings.quoteLogoDataUrl : "");
+    const data = key ? imageCache.get(key) : undefined;
+    if (!data) return;
+    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch { /* Ignore unsupported image data. */ }
+  };
+
+  const drawDeliveryTable = (element: QuoteLayoutElement, startIndex: number, maxRows: number) => {
+    const originalColumns = element.columns ?? ["Description", "Qty to be shipped"];
+    const allowedBindings = new Set(["description", "quantityToShip"]);
+    let columns = originalColumns
+      .map((label, index) => ({ label, index, binding: element.columnBindings?.[index] ?? inferColumnBinding(label) }))
+      .filter(col => allowedBindings.has(col.binding));
+    if (!columns.some(col => col.binding === "description")) {
+      columns = [{ label: "Description", index: -1, binding: "description" }, ...columns];
+    }
+    if (!columns.some(col => col.binding === "quantityToShip")) {
+      columns = [...columns, { label: "Qty to be shipped", index: -1, binding: "quantityToShip" }];
+    }
+
+    const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
+    const originalWidths = element.columnWidths?.length === originalColumns.length ? element.columnWidths : originalColumns.map(() => 100 / originalColumns.length);
+    const rawWidths = columns.map(col => col.index >= 0 ? Math.max(1, originalWidths[col.index] ?? 1) : col.binding === "description" ? 78 : 22);
+    const widthSum = rawWidths.reduce((sum, value) => sum + value, 0);
+    const widths = rawWidths.map(value => width * value / widthSum);
+
+    const headerHeight = 7;
+    const headerBg = element.tableHeaderBackground ?? brandColor;
+    doc.setFillColor(headerBg === "transparent" ? brandColor : headerBg);
+    doc.rect(x, y, width, headerHeight, "F");
+    const headerFont = fontName(element.fontFamily);
+    doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
+    doc.setFontSize(Math.max(5.5, element.fontSize));
+    doc.setTextColor(element.tableHeaderColor ?? "#ffffff");
+    let cellX = x;
+    columns.forEach((col, colIndex) => {
+      const align = col.binding === "quantityToShip" ? "right" : "left";
+      const textX = align === "right" ? cellX + widths[colIndex] - 1.5 : cellX + 1.5;
+      doc.text(doc.splitTextToSize(col.label, Math.max(1, widths[colIndex] - 3)), textX, y + headerHeight * 0.68, { align, maxWidth: Math.max(1, widths[colIndex] - 3) });
+      cellX += widths[colIndex];
+    });
+    doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+    if (element.tableShowRowBorders !== false) doc.line(x, y + headerHeight, x + width, y + headerHeight);
+    if (element.tableShowColumnBorders !== false) {
+      let lineX = x;
+      widths.slice(0, -1).forEach(colW => { lineX += colW; doc.line(lineX, y, lineX, y + headerHeight); });
+    }
+
+    let nextIndex = startIndex;
+    let cursorY = y + headerHeight;
+    const limitY = y + height;
+    const lineHeightMm = Math.max(3.6, element.fontSize * 0.5);
+    doc.setFont(fontName(element.fontFamily), "normal");
+    doc.setFontSize(Math.max(5.5, element.fontSize));
+
+    while (nextIndex < requestedItems.length && nextIndex - startIndex < maxRows) {
+      const { item, quantity } = requestedItems[nextIndex];
+      const cellLines = columns.map((col, colIndex) => {
+        const value = col.binding === "quantityToShip" ? String(quantity) : `${item.description || "—"}${item.sku ? ` · ${item.sku}` : ""}`;
+        return doc.splitTextToSize(value, Math.max(2, widths[colIndex] - 3));
+      });
+      const rowHeight = Math.max(6.2, Math.max(1, ...cellLines.map(lines => lines.length)) * lineHeightMm + 2.4);
+      if (cursorY + rowHeight > limitY + 0.2 && nextIndex > startIndex) break;
+      doc.setFillColor(nextIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
+      doc.rect(x, cursorY, width, rowHeight, "F");
+      doc.setTextColor(element.color);
+      let rx = x;
+      columns.forEach((col, colIndex) => {
+        const align = col.binding === "quantityToShip" ? "right" : "left";
+        const textX = align === "right" ? rx + widths[colIndex] - 1.5 : rx + 1.5;
+        doc.text(cellLines[colIndex], textX, cursorY + lineHeightMm + 0.6, { align, maxWidth: Math.max(2, widths[colIndex] - 3) });
+        rx += widths[colIndex];
+      });
+      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      if (element.tableShowRowBorders !== false) doc.line(x, cursorY + rowHeight, x + width, cursorY + rowHeight);
+      if (element.tableShowColumnBorders !== false) {
+        let lineX = x;
+        widths.slice(0, -1).forEach(colW => { lineX += colW; doc.line(lineX, cursorY, lineX, cursorY + rowHeight); });
+      }
+      cursorY += rowHeight;
+      nextIndex += 1;
+    }
+    if (element.tableShowOuterBorder !== false) {
+      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      doc.rect(x, y, width, Math.max(headerHeight, cursorY - y));
+    }
+    return { nextIndex };
+  };
+
+  const headerFooter = layout.filter(element => element.zone !== "body" && element.kind !== "table" && isVisible(element));
+  const drawBands = () => {
+    headerFooter.forEach(element => {
+      if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
+      else drawTextElement(element);
+    });
+  };
+
+  doc.setProperties({ title: `${quote.number} ${settings.deliveryDocumentHeading || "Delivery Request"}`, subject: quote.number });
+  const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
+  let overflowTable: QuoteLayoutElement | undefined;
+  let nextItemIndex = 0;
+  for (const element of body) {
+    if (element.kind === "table" && element.tableType !== "totals") {
+      const result = drawDeliveryTable(element, 0, Math.max(1, Math.floor(hOf(element.height) / 5)));
+      nextItemIndex = result.nextIndex;
+      if (nextItemIndex < requestedItems.length) overflowTable = element;
+    } else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
+    else drawTextElement(element);
+  }
+  if (overflowTable) {
+    const chunkSize = Math.max(1, Math.floor((pageHeight - 46 - 22) / 7));
+    while (nextItemIndex < requestedItems.length) {
+      doc.addPage();
+      const tablePage = { ...overflowTable, x: 9.5, y: 16, width: 82, height: 75 };
+      const result = drawDeliveryTable(tablePage, nextItemIndex, chunkSize);
+      nextItemIndex = result.nextIndex;
+    }
+  }
+  for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
+  doc.save(`${quote.number}-delivery-request.pdf`);
+}

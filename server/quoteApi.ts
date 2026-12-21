@@ -1,18 +1,27 @@
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import express from "express";
 import type { Express, Request, Response } from "express";
+import { fromNodeHeaders } from "better-auth/node";
 import { z } from "zod";
 import { crmWorkspaceState } from "../drizzle/schema";
-import { cloneDefaultWorkspaceState, type Opportunity, type WorkspaceState } from "../shared/quotes";
+import { cloneDefaultWorkspaceState, findDuplicateClientReference, type CustomerRecord, type FileAttachment, type Opportunity, type WorkspaceState } from "../shared/quotes";
+import { findMatchingCustomer, findMatchingCustomerContact, mapSharePointCustomerRows, shouldCreateOutlookOpportunity } from "../shared/powerAutomate";
+import { authenticateCrmRequest, clearMustChangePassword, generateTemporaryPassword, getAuth, provisionPasswordUser, type CrmAuthenticatedUser } from "./auth";
 import { getDb } from "./db";
-import { sdk, type AuthenticatedUser } from "./_core/sdk";
+import { storageGetSignedUrl, storagePutPrivate } from "./storage";
+import { workspaceAccessFor } from "./workspaceAccess";
 
-type ApiIdentity = Pick<AuthenticatedUser, "openId" | "name" | "email" | "role" | "teamRole">;
+type ApiIdentity = Pick<CrmAuthenticatedUser, "openId" | "authUserId" | "name" | "email" | "role" | "teamRole" | "mustChangePassword">;
 type StoredState = { state: WorkspaceState; revision: number; persistent: boolean };
 
 const opportunityInput = z.object({
   title: z.string().trim().min(1).max(200),
   company: z.string().trim().max(180).default(""),
+  customerName: z.string().trim().max(180).optional(),
+  contactName: z.string().trim().max(180).optional(),
+  contactEmail: z.string().trim().max(320).optional(),
+  bodyPreview: z.string().trim().max(4000).optional(),
   contact: z.string().trim().max(180).default(""),
   amount: z.number().finite().min(0).default(0),
   currency: z.enum(["USD", "IQD", "EUR", "GBP"]).default("USD"),
@@ -26,6 +35,8 @@ const stateInput = z.object({
   opportunities: z.array(z.record(z.string(), z.unknown())).max(5000),
   products: z.array(z.record(z.string(), z.unknown())).max(5000),
   quotations: z.array(z.record(z.string(), z.unknown())).max(5000),
+  customers: z.array(z.record(z.string(), z.unknown())).max(10000).optional(),
+  vendors: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),
 }).strict();
 
 const outlookInput = z.object({
@@ -34,23 +45,62 @@ const outlookInput = z.object({
   from: z.string().trim().max(320).default(""),
   receivedAt: z.string().trim().max(64).optional(),
   bodyPreview: z.string().trim().max(4000).default(""),
+  isFlagged: z.boolean().optional().default(false),
+  customerName: z.string().trim().max(180).optional(),
+  contactName: z.string().trim().max(180).optional(),
+  contactEmail: z.string().trim().max(320).optional(),
+  opportunityTitle: z.string().trim().max(200).optional(),
 });
 
+const sharePointRowsInput = z.array(z.record(z.string(), z.unknown())).max(10000);
+
 function roleFlags(user: ApiIdentity | null, state: WorkspaceState) {
-  const teamRole = user?.teamRole?.toLowerCase() ?? "";
-  const email = user?.email?.trim().toLowerCase() ?? "";
-  const trustedAdmin = user?.role === "admin" || teamRole === "owner" || teamRole === "admin";
-  const member = email && !email.endsWith(".example")
-    ? state.members.find(item => item.email.trim().toLowerCase() === email && item.status === "Active")
-    : undefined;
-  const memberRole = member?.role.toLowerCase() ?? "";
-  const isAdmin = trustedAdmin || memberRole === "admin";
-  return {
-    isAdmin,
-    canWrite: isAdmin || memberRole === "editor",
-    isViewer: memberRole === "viewer",
-  };
+  return workspaceAccessFor(user, state);
 }
+
+function hasAttachmentReadAccess(user: ApiIdentity | null, state: WorkspaceState): boolean {
+  return roleFlags(user, state).canRead;
+}
+
+function attachmentLocation(state: WorkspaceState, entityType: string, entityId: string) {
+  if (entityType === "quote") {
+    const quote = state.quotations.find(item => item.id === entityId);
+    return quote ? { kind: "quote" as const, id: quote.id, attachments: quote.attachments ?? [] } : null;
+  }
+  if (entityType === "opportunity") {
+    const opportunity = state.opportunities.find(item => item.id === entityId);
+    return opportunity ? { kind: "opportunity" as const, id: opportunity.id, attachments: opportunity.attachments ?? [] } : null;
+  }
+  return null;
+}
+
+function isValidAttachmentMetadata(value: unknown, kind: "quote" | "opportunity", parentId: string): value is FileAttachment {
+  if (!value || typeof value !== "object") return false;
+  const attachment = value as Partial<FileAttachment>;
+  return typeof attachment.id === "string" && attachment.id.length > 0 &&
+    typeof attachment.name === "string" && attachment.name.length > 0 && attachment.name.length <= 180 &&
+    typeof attachment.contentType === "string" && SAFE_ATTACHMENT_TYPES.has(attachment.contentType) &&
+    Number.isInteger(attachment.size) && (attachment.size ?? 0) > 0 && (attachment.size ?? Infinity) <= 20 * 1024 * 1024 &&
+    typeof attachment.storageKey === "string" && attachment.storageKey.startsWith(`private/crm-references/${kind}/${parentId}/${attachment.id}-`) &&
+    typeof attachment.uploadedAt === "string" && typeof attachment.uploadedBy === "string";
+}
+
+function hasValidAttachmentMetadata(state: WorkspaceState): boolean {
+  for (const quote of state.quotations) {
+    if (quote.attachments !== undefined && (!Array.isArray(quote.attachments) || quote.attachments.some(file => !isValidAttachmentMetadata(file, "quote", quote.id)))) return false;
+  }
+  for (const opportunity of state.opportunities) {
+    if (opportunity.attachments !== undefined && (!Array.isArray(opportunity.attachments) || opportunity.attachments.some(file => !isValidAttachmentMetadata(file, "opportunity", opportunity.id)))) return false;
+  }
+  return true;
+}
+
+const SAFE_ATTACHMENT_TYPES = new Set([
+  "application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv",
+  "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/plain", "image/jpeg", "image/png", "image/gif", "image/webp", "application/zip", "application/octet-stream",
+]);
 
 function unwrapAffectedRows(result: unknown): number {
   const header = Array.isArray(result) ? result[0] : result;
@@ -59,7 +109,7 @@ function unwrapAffectedRows(result: unknown): number {
 
 async function getIdentity(req: Request): Promise<ApiIdentity | null> {
   try {
-    return await sdk.authenticateRequest(req) as ApiIdentity;
+    return await authenticateCrmRequest(req);
   } catch {
     return null;
   }
@@ -135,11 +185,21 @@ async function persistPowerAutomateOpportunity(input: z.infer<typeof opportunity
   if (input.sourceMessageId && current.state.opportunities.some(item => item.sourceMessageId === input.sourceMessageId)) {
     return current.state.opportunities.find(item => item.sourceMessageId === input.sourceMessageId)!;
   }
+  const customer = findMatchingCustomer(current.state.customers ?? [], {
+    customerName: input.customerName,
+    company: input.company,
+    contactEmail: input.contactEmail,
+    contactName: input.contactName ?? input.contact,
+    emailText: `${input.title}\n${input.bodyPreview ?? ""}`,
+  });
+  const matchedContact = findMatchingCustomerContact(customer, input.contactEmail, input.contactName ?? input.contact);
   const opportunity: Opportunity = {
     id: randomUUID(),
     title: input.title,
-    company: input.company,
-    contact: input.contact,
+    company: customer?.name ?? "To Be Selected",
+    customerId: customer?.id,
+    contact: matchedContact?.name || input.contactName || input.contact,
+    contactEmail: matchedContact?.email || input.contactEmail,
     stage: "New",
     amount: input.amount,
     currency: input.currency,
@@ -154,16 +214,132 @@ async function persistPowerAutomateOpportunity(input: z.infer<typeof opportunity
   return opportunity;
 }
 
+function extractSharePointRows(body: unknown): unknown[] | null {
+  if (Array.isArray(body)) return body;
+  if (!body || typeof body !== "object") return null;
+  const record = body as Record<string, unknown>;
+  if (Array.isArray(record.value)) return record.value;
+  if (Array.isArray(record.customers)) return record.customers;
+  if (Array.isArray(record["body/value"])) return record["body/value"] as unknown[];
+  if (record.body && typeof record.body === "object") return extractSharePointRows(record.body);
+  return null;
+}
+
+async function persistSharePointCustomerRows(rows: unknown[]): Promise<{ count: number; revision: number }> {
+  const current = await loadState();
+  if (!current.persistent) throw new Error("Persistent database storage is not available");
+  const customers = mapSharePointCustomerRows(rows);
+  if (rows.length > 0 && customers.length === 0) throw new Error("No valid SharePoint rows contained both ID and Title.");
+  const nonSharePointCustomers = (current.state.customers ?? []).filter(customer => customer.source !== "sharepoint" && customer.source !== "sample");
+  const nextState = { ...current.state, customers: [...nonSharePointCustomers, ...customers] };
+  const revision = await saveState(nextState, current.revision);
+  if (revision === null) throw new Error("Workspace changed; retry the customer sync.");
+  return { count: customers.length, revision };
+}
+
 export function registerQuoteApi(app: Express) {
+  app.post("/api/crm/auth/change-password", async (req, res) => {
+    const user = await getIdentity(req);
+    if (!user?.authUserId) {
+      res.status(401).json({ error: "Sign in to change your password." });
+      return;
+    }
+    const parsed = z.object({
+      currentPassword: z.string().min(1),
+      newPassword: z.string().min(10, "Password must be at least 10 characters.").max(128),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid password input." });
+      return;
+    }
+    if (parsed.data.currentPassword === parsed.data.newPassword) {
+      res.status(400).json({ error: "New password must be different from your current password." });
+      return;
+    }
+    const auth = await getAuth();
+    if (!auth) {
+      res.status(503).json({ error: "Authentication service is unavailable." });
+      return;
+    }
+    try {
+      await auth.api.changePassword({
+        body: {
+          currentPassword: parsed.data.currentPassword,
+          newPassword: parsed.data.newPassword,
+          revokeOtherSessions: true,
+        },
+        headers: fromNodeHeaders(req.headers),
+      });
+      await clearMustChangePassword(user.authUserId);
+      res.set("Cache-Control", "no-store").json({ ok: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to update password.";
+      res.status(400).json({ error: message.includes("INVALID_PASSWORD") || message.toLowerCase().includes("invalid") ? "Current password is incorrect." : message });
+    }
+  });
+
+  app.post("/api/crm/admin/members/provision", async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    const flags = roleFlags(user, current.state);
+    if (!user || user.mustChangePassword || !flags.isAdmin) {
+      res.status(user ? 403 : 401).json({ error: "Workspace administrator access is required." });
+      return;
+    }
+    const parsed = z.object({
+      email: z.string().trim().email().max(255),
+      name: z.string().trim().min(1).max(120).optional(),
+      role: z.enum(["Admin", "Editor", "Viewer"]).default("Editor"),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Provide a valid email address." });
+      return;
+    }
+    try {
+      const temporaryPassword = generateTemporaryPassword();
+      const result = await provisionPasswordUser({
+        email: parsed.data.email,
+        name: parsed.data.name || parsed.data.email.split("@")[0],
+        role: parsed.data.role === "Admin" ? "admin" : "user",
+        password: temporaryPassword,
+        mustChangePassword: true,
+      });
+      res.set("Cache-Control", "no-store").json({
+        ok: true,
+        created: result.created,
+        email: parsed.data.email.toLowerCase(),
+        temporaryPassword,
+      });
+    } catch (error) {
+      console.error("[CRM auth] Provision user failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(500).json({ error: "Unable to create or reset login credentials." });
+    }
+  });
+
   app.get("/api/crm/state", async (req, res) => {
     const [stored, user] = await Promise.all([loadState(), getIdentity(req)]);
+    if (user?.mustChangePassword) {
+      res.set("Cache-Control", "no-store").status(403).json({
+        error: "You must set a new personal password before accessing the CRM.",
+        mustChangePassword: true,
+        user: { name: user.name, email: user.email, role: user.role, mustChangePassword: true },
+      });
+      return;
+    }
+    const flags = roleFlags(user, stored.state);
+    if (!user || !flags.canRead) {
+      res.set("Cache-Control", "no-store").status(user ? 403 : 401).json({
+        error: user ? "An active workspace membership is required to view CRM data." : "Sign in with your High Tech Group email and password to view CRM data.",
+      });
+      return;
+    }
     res.set("Cache-Control", "no-store").json({
       state: stored.state,
       revision: stored.revision,
       persistent: stored.persistent,
       powerAutomateConfigured: Boolean(process.env.POWER_AUTOMATE_API_KEY),
       user: user ? { name: user.name, email: user.email, role: user.role, teamRole: user.teamRole } : null,
-      ...roleFlags(user, stored.state),
+      ...flags,
     });
   });
 
@@ -171,7 +347,7 @@ export function registerQuoteApi(app: Express) {
     const user = await getIdentity(req);
     const current = await loadState();
     const flags = roleFlags(user, current.state);
-    if (!user || !flags.canWrite) {
+    if (!user || user.mustChangePassword || !flags.canWrite) {
       res.status(user ? 403 : 401).json({ error: "Sign in with an authorized workspace account to edit CRM data." });
       return;
     }
@@ -185,7 +361,45 @@ export function registerQuoteApi(app: Express) {
       res.status(503).json({ error: "Persistent database storage is not available." });
       return;
     }
-    const nextState = state as unknown as WorkspaceState;
+    const defaults = cloneDefaultWorkspaceState();
+    const nextState: WorkspaceState = {
+      ...state,
+      customers: (state.customers as unknown as CustomerRecord[] | undefined) ?? current.state.customers ?? defaults.customers,
+      vendors: (state.vendors as unknown as WorkspaceState["vendors"] | undefined) ?? current.state.vendors ?? defaults.vendors,
+    } as unknown as WorkspaceState;
+    for (const quote of nextState.quotations) {
+      if (typeof quote.id !== "string" || typeof quote.number !== "string" || !quote.number.trim() || quote.number.trim().length > 100) {
+        res.status(400).json({ error: "Every quotation must have an ID and a quotation number of 1–100 characters.", field: "number" });
+        return;
+      }
+      if (quote.clientReference !== undefined && (typeof quote.clientReference !== "string" || quote.clientReference.length > 120)) {
+        res.status(400).json({ error: "Client ref. / RFQ must be text of at most 120 characters.", field: "clientReference" });
+        return;
+      }
+      if (quote.quickbooksQuoteNumber !== undefined && (typeof quote.quickbooksQuoteNumber !== "string" || quote.quickbooksQuoteNumber.length > 120)) {
+        res.status(400).json({ error: "QuickBooks quotation number must be text of at most 120 characters.", field: "quickbooksQuoteNumber" });
+        return;
+      }
+    }
+    if (!hasValidAttachmentMetadata(nextState)) {
+      res.status(400).json({ error: "Reference-file metadata must point to a valid private file attached to its quotation or opportunity." });
+      return;
+    }
+    const duplicateReference = findDuplicateClientReference(nextState.quotations);
+    if (duplicateReference) {
+      res.status(409).json({ error: `Client ref. / RFQ must be unique; this value is already used on quotation ${duplicateReference.first.number || duplicateReference.first.id}.`, field: "clientReference" });
+      return;
+    }
+    const quoteNumbers = new Map<string, string>();
+    for (const quote of nextState.quotations) {
+      const number = quote.number.trim().toLocaleLowerCase();
+      const duplicate = quoteNumbers.get(number);
+      if (duplicate) {
+        res.status(409).json({ error: `Quotation number must be unique; this number is already used by ${duplicate}.`, field: "number" });
+        return;
+      }
+      quoteNumbers.set(number, quote.number);
+    }
     if (!flags.isAdmin && (
       JSON.stringify(nextState.settings) !== JSON.stringify(current.state.settings) ||
       JSON.stringify(nextState.members) !== JSON.stringify(current.state.members) ||
@@ -208,17 +422,187 @@ export function registerQuoteApi(app: Express) {
     }
   });
 
+  app.post("/api/crm/attachments", express.raw({ type: "application/octet-stream", limit: "20mb" }), async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    const flags = roleFlags(user, current.state);
+    if (!user || user.mustChangePassword || !flags.canWrite) {
+      res.status(user ? 403 : 401).json({ error: "Sign in with an authorized editor account to upload reference files." });
+      return;
+    }
+    if (!current.persistent) {
+      res.status(503).json({ error: "Persistent private file storage is not available." });
+      return;
+    }
+    const entityType = req.header("x-crm-entity-type") ?? "";
+    const entityId = req.header("x-crm-entity-id") ?? "";
+    const parent = attachmentLocation(current.state, entityType, entityId);
+    if (!parent) {
+      res.status(404).json({ error: "The quotation or opportunity was not found." });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: "Choose a non-empty reference file." });
+      return;
+    }
+    if (req.body.length > 20 * 1024 * 1024) {
+      res.status(413).json({ error: "Reference files must be 20 MB or smaller." });
+      return;
+    }
+    const encodedName = req.header("x-file-name") ?? "";
+    let decodedName = encodedName;
+    try { decodedName = decodeURIComponent(encodedName); } catch { /* Treat malformed encoding as a literal name. */ }
+    const name = decodedName.replace(/\\/g, "/").split("/").pop()?.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 180) ?? "";
+    if (!name) {
+      res.status(400).json({ error: "A valid file name is required." });
+      return;
+    }
+    const requestedType = (req.header("x-file-type") ?? "application/octet-stream").split(";")[0].trim().toLowerCase();
+    const contentType = SAFE_ATTACHMENT_TYPES.has(requestedType) ? requestedType : "application/octet-stream";
+    const attachmentId = randomUUID();
+    const keyName = name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "reference-file";
+    try {
+      const stored = await storagePutPrivate(`crm-references/${parent.kind}/${parent.id}/${attachmentId}-${keyName}`, req.body, contentType);
+      const attachment: FileAttachment = {
+        id: attachmentId,
+        name,
+        contentType,
+        size: req.body.length,
+        storageKey: stored.key,
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: user.name || user.email || "Workspace user",
+      };
+      res.set("Cache-Control", "no-store").status(201).json({ attachment });
+    } catch (error) {
+      console.error("[CRM attachments] Upload failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(502).json({ error: "The private file upload failed. Please try again." });
+    }
+  });
+
+  app.get("/api/crm/attachments/:attachmentId", async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    if (!user || user.mustChangePassword || !hasAttachmentReadAccess(user, current.state)) {
+      res.status(user ? 403 : 401).send("Sign in with workspace access to download this reference file.");
+      return;
+    }
+    const attachmentId = String(req.params.attachmentId ?? "");
+    const entry = [
+      ...current.state.quotations.flatMap(quote => (quote.attachments ?? []).map(attachment => ({ attachment, kind: "quote" as const, parentId: quote.id }))),
+      ...current.state.opportunities.flatMap(opportunity => (opportunity.attachments ?? []).map(attachment => ({ attachment, kind: "opportunity" as const, parentId: opportunity.id }))),
+    ].find(item => item.attachment.id === attachmentId);
+    if (!entry || !isValidAttachmentMetadata(entry.attachment, entry.kind, entry.parentId)) {
+      res.status(404).send("Reference file not found.");
+      return;
+    }
+    try {
+      const signedUrl = await storageGetSignedUrl(entry.attachment.storageKey, 300);
+      res.set("Cache-Control", "no-store").set("Referrer-Policy", "no-referrer").redirect(302, signedUrl);
+    } catch (error) {
+      console.error("[CRM attachments] Download signing failed:", error instanceof Error ? error.message : "unknown error");
+      res.status(502).send("Unable to prepare the private download.");
+    }
+  });
+
   app.get("/api/power-automate/docs", (_req, res) => {
     res.json({
-      title: "Slate CRM Power Automate API",
+      title: "High Tech CRM Power Automate API",
       authentication: "Authorization: Bearer <POWER_AUTOMATE_API_KEY>",
+      sharePointCustomerSync: {
+        manualSyncEndpoint: "POST /api/crm/customer-sync (signed-in editor/admin; server calls the flow URL stored in POWER_AUTOMATE_CUSTOMER_FLOW_URL)",
+        pushSyncEndpoint: "POST /api/power-automate/sharepoint/customers (Bearer key)",
+        customersListEndpoint: "GET /api/v1/customers (Bearer key)",
+        flowRequestBody: { allCustomers: true },
+        acceptedFlowResponses: "A JSON array of SharePoint Get items rows, or {value:[...]} / {customers:[...]}.",
+        sharePointFields: { ID: "required stable SharePoint item ID", Title: "required customer name", ContactName: "optional primary contact", Note: "optional note", BusinessEmail: "optional contact email", ContactPosition: "optional contact title" },
+        mapping: { ID: "customer.sharePointId", Title: "customer.name", ContactName: "customer.contacts[0].name", Note: "customer.note", BusinessEmail: "customer.contacts[0].email", ContactPosition: "customer.contacts[0].position" },
+        syncBehavior: "Each successful sync replaces the previous SharePoint snapshot; sample customers are removed. Other non-sample sources are preserved. Customer and contact records appear in the CRM Contacts directory.",
+      },
       outlookEndpoint: "POST /api/power-automate/outlook/opportunities",
       opportunityEndpoint: "POST /api/v1/opportunities",
       listEndpoint: "GET /api/v1/opportunities",
-      outlookBody: { messageId: "internetMessageId", subject: "email subject", from: "sender email", receivedAt: "ISO date", bodyPreview: "optional snippet" },
-      opportunityBody: { title: "Opportunity title", company: "Customer name", contact: "Contact name", amount: 0, currency: "USD", owner: "Flow name", sourceMessageId: "optional external id" },
-      behavior: "The Outlook endpoint creates an opportunity only when the subject includes one of the workspace's configured subject keywords. Repeated messageId values are idempotent.",
+      outlookBody: { messageId: "Message Id dynamic content", subject: "Subject dynamic content", from: "From dynamic content", receivedAt: "Received Time dynamic content", bodyPreview: "Body Preview dynamic content", isFlagged: true, customerName: "optional company extracted by the flow", contactName: "optional contact name", contactEmail: "optional sender/customer email", opportunityTitle: "optional cleaned opportunity title" },
+      opportunityBody: { title: "required opportunity title", customerName: "optional SharePoint customer name", company: "optional customer name (alias)", contactName: "optional contact name", contactEmail: "optional contact email", bodyPreview: "optional email/request text searched for a customer name", amount: 0, currency: "USD", owner: "Flow name", sourceMessageId: "optional external id; repeated values are idempotent" },
+      customerMatching: "Exact customer name first, then exact email/contact match, then customer name found in bodyPreview/title. If no SharePoint match is found, company becomes To Be Selected and customerId is omitted; the incoming contact details are retained.",
+      behavior: "A flagged email (isFlagged=true) creates an opportunity regardless of subject keywords; unflagged messages use configured subject filters. Repeated messageId values are idempotent.",
     });
+  });
+
+  app.post("/api/crm/customer-sync", async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    if (!user || user.mustChangePassword || !roleFlags(user, current.state).canWrite) {
+      res.status(user ? 403 : 401).json({ error: "Sign in with an authorized editor account to sync customers." });
+      return;
+    }
+    if (!current.persistent) {
+      res.status(503).json({ error: "Persistent database storage is not available." });
+      return;
+    }
+    const flowUrl = process.env.POWER_AUTOMATE_CUSTOMER_FLOW_URL;
+    if (!flowUrl) {
+      res.status(503).json({ error: "Customer sync is not configured. Add POWER_AUTOMATE_CUSTOMER_FLOW_URL as a project secret." });
+      return;
+    }
+    let parsedUrl: URL;
+    try { parsedUrl = new URL(flowUrl); } catch {
+      res.status(503).json({ error: "The configured customer flow URL is invalid." });
+      return;
+    }
+    if (parsedUrl.protocol !== "https:" || !parsedUrl.hostname.endsWith(".powerplatform.com")) {
+      res.status(503).json({ error: "The configured customer flow must use a secure Power Automate endpoint." });
+      return;
+    }
+    try {
+      const response = await fetch(flowUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ allCustomers: true }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        res.status(502).json({ error: `The customer flow returned HTTP ${response.status}. Check its trigger condition and Response action.` });
+        return;
+      }
+      const rows = extractSharePointRows(await response.json());
+      if (!rows) {
+        res.status(502).json({ error: "The customer flow response must be a JSON array of SharePoint rows (or an object containing value[])." });
+        return;
+      }
+      const result = await persistSharePointCustomerRows(rows);
+      res.set("Cache-Control", "no-store").json({ ok: true, ...result, message: `${result.count} SharePoint customers synchronized.` });
+    } catch (error) {
+      const message = error instanceof Error && error.name === "TimeoutError" ? "The customer flow timed out after 30 seconds." : error instanceof Error ? error.message : "The customer sync failed.";
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post("/api/power-automate/sharepoint/customers", async (req, res) => {
+    if (!requirePowerAutomate(req, res)) return;
+    const parsed = sharePointRowsInput.safeParse(extractSharePointRows(req.body));
+    if (!parsed.success) {
+      res.status(400).json({ error: "Send a JSON array of SharePoint rows (or {value:[...]}). Maximum 10,000 rows." });
+      return;
+    }
+    try {
+      const result = await persistSharePointCustomerRows(parsed.data);
+      res.set("Cache-Control", "no-store").json({ ok: true, ...result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Customer sync failed.";
+      const status = message.includes("Workspace changed") ? 409 : message.includes("valid SharePoint") ? 400 : 503;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.get("/api/v1/customers", async (req, res) => {
+    if (!requirePowerAutomate(req, res)) return;
+    const stored = await loadState();
+    if (!stored.persistent) {
+      res.status(503).json({ error: "Persistent database storage is not available." });
+      return;
+    }
+    const customers = stored.state.customers ?? [];
+    res.set("Cache-Control", "no-store").json({ data: customers, count: customers.length });
   });
 
   app.get("/api/v1/opportunities", async (req, res) => {
@@ -263,18 +647,25 @@ export function registerQuoteApi(app: Express) {
       res.json({ accepted: true, duplicate: true, data: duplicate });
       return;
     }
-    const keywords = stored.state.settings.outlookSubjectKeywords
-      .map(value => String(value).trim().toLowerCase()).filter(Boolean);
-    const subject = message.subject.toLowerCase();
-    if (keywords.length > 0 && !keywords.some(keyword => subject.includes(keyword))) {
-      res.json({ accepted: false, reason: "subject_not_matched", keywords });
+    const keywords = stored.state.settings.outlookSubjectKeywords.map(value => String(value));
+    if (!shouldCreateOutlookOpportunity(message.subject, keywords, message.isFlagged)) {
+      res.json({ accepted: false, reason: "subject_not_matched", keywords: keywords.map(value => value.trim()).filter(Boolean) });
       return;
     }
-    const title = message.subject.replace(/^(re|fw|fwd)\s*:\s*/i, "").trim() || message.subject;
+    const title = message.opportunityTitle || message.subject.replace(/^(re|fw|fwd)\s*:\s*/i, "").trim() || message.subject;
+    const sender = message.from.match(/^\s*"?([^"<]*)"?\s*<([^>]+)>/);
+    const senderName = sender?.[1]?.trim() || "";
+    const senderEmail = sender?.[2]?.trim() || (message.from.includes("@") ? message.from.trim() : "");
+    const customerName = message.customerName || "";
+    const contactName = message.contactName || senderName;
     const result = opportunityInput.safeParse({
       title,
-      company: message.from.split("<")[0].replaceAll('"', "").trim(),
-      contact: message.from,
+      company: customerName,
+      customerName,
+      contactName,
+      contactEmail: message.contactEmail || senderEmail,
+      contact: contactName || senderEmail || message.from,
+      bodyPreview: message.bodyPreview,
       amount: 0,
       currency: stored.state.settings.baseCurrency,
       owner: "Outlook via Power Automate",

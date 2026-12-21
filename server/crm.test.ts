@@ -10,6 +10,7 @@ import {
 } from "../shared/crm";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
+import { workspaceAccessFor } from "./workspaceAccess";
 
 function createTestCaller(role: "guest" | "user" | "admin" = "admin") {
   const user: TrpcContext["user"] =
@@ -29,6 +30,7 @@ function createTestCaller(role: "guest" | "user" | "admin" = "admin") {
         };
   const ctx: TrpcContext = {
     user,
+    workspaceAccess: workspaceAccessFor(user, null),
     req: { protocol: "https", headers: {} } as TrpcContext["req"],
     res: { clearCookie: () => {} } as unknown as TrpcContext["res"],
   };
@@ -88,9 +90,12 @@ describe("Shared CRM domain helpers", () => {
 });
 
 describe("Slate CRM full-stack workflows", () => {
-  it("allows anonymous reads but rejects unauthenticated and non-owner mutations", async () => {
+  it("rejects anonymous and uninvited reads and preserves protected mutation checks", async () => {
     const guest = createTestCaller("guest");
     const visitor = createTestCaller("user");
+
+    await expect(guest.companies.list()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(visitor.companies.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
 
     await expect(
       guest.companies.create({ name: "Unauthorized Corp" })
@@ -135,7 +140,7 @@ describe("Slate CRM full-stack workflows", () => {
       options: ["US-East", "EU-West", "APAC"],
       showInTable: true,
     });
-    expect(field.fieldKey).toBe("deployment_region");
+    expect(field.fieldKey).toMatch(/^deployment_region(?:_\d+)?$/);
 
     // 3. Create a company, contact, and deal with custom field value
     const company = await caller.companies.create({
@@ -155,7 +160,7 @@ describe("Slate CRM full-stack workflows", () => {
       companyId: company.id,
       primaryContactId: contact.id,
       value: 80000,
-      customFields: { deployment_region: "EU-West" },
+      customFields: { [field.fieldKey]: "EU-West" },
     });
 
     // 4. Verify company pipeline rollup reflects the new deal
@@ -170,7 +175,7 @@ describe("Slate CRM full-stack workflows", () => {
 
     const dealDetail = await caller.deals.get({ id: deal.id });
     expect(dealDetail?.deal.stageId).toBe(nextStage.id);
-    expect(dealDetail?.deal.customFields.deployment_region).toBe("EU-West");
+    expect(dealDetail?.deal.customFields[field.fieldKey]).toBe("EU-West");
     expect(dealDetail?.activities.some(a => a.type === "stage_change")).toBe(true);
 
     const events = await caller.data.listEvents({ limit: 15 });
@@ -189,5 +194,11 @@ describe("Slate CRM full-stack workflows", () => {
     });
     expect(importRes.imported).toBe(1);
     expect(importRes.skipped).toBe(1);
+
+    // Clean up test records so repeated runs don't pollute shared tables
+    await caller.deals.delete({ id: deal.id }).catch(() => {});
+    await caller.contacts.delete({ id: contact.id }).catch(() => {});
+    await caller.companies.delete({ id: company.id }).catch(() => {});
+    await caller.customFields.delete({ id: field.id }).catch(() => {});
   });
 });

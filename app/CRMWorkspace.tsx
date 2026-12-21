@@ -1,29 +1,40 @@
 "use client";
 
-import { startLogin } from "@/const";
+import RdlQuotationDesigner from "./RdlQuotationDesigner";
+import { createDeliveryRequestPdf, createQuotationPdf } from "./quotePdf";
 import { calculateQuoteTotals, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
+import { normalizePowerBiEmbedUrl } from "@shared/powerBi";
 import {
   cloneDefaultWorkspaceState,
-  DEFAULT_EXPORT_FIELDS,
+  DEFAULT_USD_TO_IQD_RATE,
+  findClientReferenceConflict,
+  HIGH_TECH_GROUP_DELIVERY_LAYOUT,
+  HIGH_TECH_GROUP_QUOTE_LAYOUT,
+  nextAvailableQuotationNumber,
+  normalizeClientReference,
+  normalizeWorkspaceState,
+  returnShippedQuantity,
   type ActivityKind,
   type CurrencyCode,
+  type FileAttachment,
   type Opportunity,
   type Product,
   type QuoteActivity,
   type QuoteItem,
+  type QuoteLayoutElement,
   type Quotation,
   type WorkspaceState,
 } from "@shared/quotes";
 import {
-  Activity, ArrowDownToLine, ArrowLeft, ArrowRight, BadgeCheck, Bell, Building2, Calculator,
-  CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign, ClipboardList,
-  Cloud, ContactRound, Download, FileSpreadsheet, FileText, Filter, Globe2, LayoutDashboard,
-  Link2, ListFilter, LockKeyhole, Mail, MessageSquare, MoreHorizontal, Package, Pencil,
-  Phone, Plus, RefreshCw, Search, Send, Settings2, ShieldCheck, SlidersHorizontal, Sparkles,
+  Activity, ArrowDownToLine, ArrowLeft, ArrowRight, Bell, Building2, Calculator,
+  CheckCircle2, ChevronDown, ChevronRight, CircleDollarSign, ClipboardList,
+  Cloud, ContactRound, Copy, Download, FileSpreadsheet, FileText, Filter, Globe2, KeyRound, LayoutDashboard,
+  Link2, ListFilter, LockKeyhole, LogOut, Mail, MessageSquare, Package, Pencil,
+  Phone, Plus, RefreshCw, Search, Send, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Truck,
   UserRound, Users, X, Zap,
 } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 
 type ApiEnvelope = {
   state: WorkspaceState;
@@ -32,7 +43,7 @@ type ApiEnvelope = {
   canWrite: boolean;
   isAdmin: boolean;
   powerAutomateConfigured?: boolean;
-  user: { name?: string | null; email?: string | null; role?: string | null; teamRole?: string | null } | null;
+  user: { name?: string | null; email?: string | null; role?: string | null; teamRole?: string | null; mustChangePassword?: boolean } | null;
 };
 
 type Section = "overview" | "opportunities" | "quotations" | "products" | "contacts" | "integrations" | "settings";
@@ -44,21 +55,12 @@ const NAV: Array<{ id: Section; label: string; icon: typeof LayoutDashboard }> =
   { id: "contacts", label: "Contacts", icon: Users },
 ];
 const CURRENCIES: CurrencyCode[] = ["USD", "IQD", "EUR", "GBP"];
-const EXAMPLE_CUSTOMERS = [
-  { name: "Northstar Logistics", address: "Northstar Logistics\nAccounts Payable\nBaghdad, Iraq", shipping: "Northstar Logistics\nWarehouse 3, Erbil\nIraq" },
-  { name: "Al Noor Distribution", address: "Al Noor Distribution\nFinance Office\nBaghdad, Iraq", shipping: "Al Noor Distribution\nMain Warehouse\nErbil, Iraq" },
-  { name: "Cedar Health Group", address: "Cedar Health Group\nFinance Department\nBaghdad, Iraq", shipping: "Cedar Health Group\nMain clinic, Baghdad\nIraq" },
-  { name: "Kayan Energy Services", address: "Kayan Energy Services\nAccounts Payable\nBasra, Iraq", shipping: "Kayan Energy Services\nOperations site\nBasra, Iraq" },
-];
-const EXAMPLE_CONTACTS = [
-  { name: "Samira Hasan", email: "samira@northstar.example", company: "Northstar Logistics" },
-  { name: "Omar Khalid", email: "omar@alnoor.example", company: "Al Noor Distribution" },
-  { name: "Lina Faris", email: "lina@cedarhealth.example", company: "Cedar Health Group" },
-  { name: "Tariq Nasser", email: "tariq@kayan.example", company: "Kayan Energy Services" },
-];
-const inputClass = "h-9 w-full rounded-lg border border-line bg-white px-3 text-[13px] outline-none transition focus:border-[#7ca99b] focus:ring-2 focus:ring-[#e4f0eb]";
+const PRICING_BINDINGS = new Set(["unitPrice", "amount", "unitCost", "markup", "discount", "tax", "shippingCost"]);
+const PRICING_FIELDS = new Set(["Subtotal", "Discount Total", "Tax Total", "Grand Total", "Currency", "Exchange Rate", "USD to IQD Rate", "Payment Terms"]);
+
+const inputClass = "h-9 w-full rounded-lg border border-line bg-white px-3 text-[13px] text-ink outline-none transition focus:border-[#0f4ba3] focus:ring-2 focus:ring-[#4a86e8]/20";
 const selectClass = `${inputClass} pr-8`;
-const textAreaClass = "min-h-[74px] w-full resize-y rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5 outline-none transition focus:border-[#7ca99b] focus:ring-2 focus:ring-[#e4f0eb]";
+const textAreaClass = "min-h-[74px] w-full resize-y rounded-lg border border-line bg-white px-3 py-2 text-[13px] leading-5 text-ink outline-none transition focus:border-[#0f4ba3] focus:ring-2 focus:ring-[#4a86e8]/20";
 
 function newId() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -70,9 +72,15 @@ function money(value: number, currency: CurrencyCode = "USD") {
     return `${currency} ${Number(value || 0).toLocaleString()}`;
   }
 }
+function isHttpUrl(value: string) {
+  try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:"; }
+  catch { return false; }
+}
 function shortDate(value: string) {
   if (!value) return "—";
-  return new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(value));
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(parsed);
 }
 function relativeTime(value: string) {
   const days = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 86400000));
@@ -88,13 +96,60 @@ function humanRole(user: ApiEnvelope["user"]) {
 function classNames(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
+function defaultDateDaysAhead(days: number) {
+  return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+}
+function deriveDeliveryLayoutFromQuotation(quoteLayout: QuoteLayoutElement[]): QuoteLayoutElement[] {
+  const cloned = JSON.parse(JSON.stringify(quoteLayout)) as QuoteLayoutElement[];
+  return cloned.flatMap(element => {
+    if (element.technicalOnly || element.conditional === "technical") return [];
+    if (element.kind === "table" && element.tableType === "totals") return [];
+    if (element.kind === "field" && PRICING_FIELDS.has(element.binding)) return [];
+    if (element.kind === "text" && /payment|total|price|currency|bank/i.test(element.text)) return [];
+    if (element.kind === "table" && element.tableType === "items") {
+      const columns = element.columns ?? [];
+      const bindings = element.columnBindings ?? [];
+      const widths = element.columnWidths ?? [];
+      const kept: Array<{ col: string; binding: string; width: number }> = [];
+      columns.forEach((col, idx) => {
+        const binding = bindings[idx] ?? "description";
+        if (PRICING_BINDINGS.has(binding)) return;
+        const mappedBinding = binding === "quantity" ? "quantityToShip" : binding;
+        const mappedLabel = binding === "quantity" ? "QTY TO SHIP" : col;
+        kept.push({ col: mappedLabel, binding: mappedBinding, width: widths[idx] ?? 20 });
+      });
+      if (!kept.some(item => item.binding === "description")) {
+        kept.unshift({ col: "DESCRIPTION", binding: "description", width: 72 });
+      }
+      if (!kept.some(item => item.binding === "quantityToShip")) {
+        kept.push({ col: "QTY TO SHIP", binding: "quantityToShip", width: 22 });
+      }
+      return [{
+        ...element,
+        id: `del-${element.id}`,
+        text: "Delivery items",
+        columns: kept.map(item => item.col),
+        columnBindings: kept.map(item => item.binding),
+        columnWidths: kept.map(item => item.width),
+      }];
+    }
+    if (element.kind === "table" && element.tableType === "quoteInfo") {
+      return [{
+        ...element,
+        id: `del-${element.id}`,
+        quoteInfoRows: (element.quoteInfoRows ?? ["quoteNumber", "quoteDate", "preparedBy"]).filter(row => row !== "currency" && row !== "exchangeRate" && row !== "validUntil"),
+      }];
+    }
+    return [{ ...element, id: `del-${element.id}` }];
+  });
+}
 
 function Modal({ title, description, children, onClose, wide = false }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#121a18]/35 p-3 backdrop-blur-[2px]" onMouseDown={e => { if (e.currentTarget === e.target) onClose(); }}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#183561]/40 p-3 backdrop-blur-[2px]" onMouseDown={e => { if (e.currentTarget === e.target) onClose(); }}>
       <section role="dialog" aria-modal="true" className={classNames("max-h-[92vh] w-full overflow-y-auto rounded-2xl border border-line bg-panel shadow-2xl", wide ? "max-w-4xl" : "max-w-xl")}>
         <header className="flex items-start justify-between border-b border-line px-6 py-5">
-          <div><h2 className="text-[17px] font-semibold tracking-tight">{title}</h2>{description && <p className="mt-1 text-[12px] text-muted">{description}</p>}</div>
+          <div><h2 className="text-[17px] font-semibold tracking-tight text-[#183561]">{title}</h2>{description && <p className="mt-1 text-[12px] text-muted">{description}</p>}</div>
           <button onClick={onClose} className="rounded-md p-1.5 text-muted hover:bg-canvas" aria-label="Close"><X size={17} /></button>
         </header>
         <div className="px-6 py-5">{children}</div>
@@ -103,20 +158,31 @@ function Modal({ title, description, children, onClose, wide = false }: { title:
   );
 }
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
-  return <label className="block min-w-0"><span className="mb-1.5 block text-[11px] font-medium text-[#606d78]">{label}</span>{children}{hint && <span className="mt-1 block text-[10px] leading-4 text-muted">{hint}</span>}</label>;
+  return <label className="block min-w-0"><span className="mb-1.5 block text-[11px] font-medium text-[#3b4754]">{label}</span>{children}{hint && <span className="mt-1 block text-[10px] leading-4 text-muted">{hint}</span>}</label>;
 }
-function StatusPill({ children, tone = "gray" }: { children: ReactNode; tone?: "gray" | "green" | "amber" | "blue" | "red" }) {
-  const tones = { gray: "bg-[#f1f3f5] text-[#616b76]", green: "bg-[#e8f4ee] text-[#36745a]", amber: "bg-[#fbf2df] text-[#9d7320]", blue: "bg-[#e9f0f8] text-[#4e6d8d]", red: "bg-[#fae8e7] text-[#b24c44]" };
-  return <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-medium ${tones[tone]}`}>{children}</span>;
+function StatusPill({ children, tone = "gray" }: { children: ReactNode; tone?: "gray" | "green" | "amber" | "blue" | "red" | "violet" }) {
+  const tones = {
+    gray: "bg-[#f2f2f2] text-[#4b5563]",
+    green: "bg-[#ebfcc4] text-[#183561]",
+    amber: "bg-[#fdf3dc] text-[#8a6110]",
+    blue: "bg-[#e8f0fe] text-[#0f4ba3]",
+    red: "bg-[#fbe9e9] text-[#b33232]",
+    violet: "bg-[#f1edfd] text-[#5c3ec7]",
+  };
+  return <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${tones[tone]}`}>{children}</span>;
 }
 function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`rounded-xl border border-line bg-panel ${className}`}>{children}</section>;
+  return <section className={`rounded-xl border border-line bg-panel shadow-[0_1px_2px_rgba(24,53,97,0.03)] ${className}`}>{children}</section>;
 }
 function SectionHeader({ eyebrow, title, description, actions }: { eyebrow?: string; title: string; description?: string; actions?: ReactNode }) {
-  return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div>{eyebrow && <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[.15em] text-[#698477]">{eyebrow}</p>}<h1 className="text-[24px] font-semibold tracking-[-.04em] text-ink">{title}</h1>{description && <p className="mt-1 text-[12px] text-muted">{description}</p>}</div>{actions}</div>;
+  return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div>{eyebrow && <p className="mb-1.5 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[.15em] text-[#0f4ba3]"><span className="htg-brand-node"/>{eyebrow}</p>}<h1 className="text-[24px] font-semibold tracking-[-.03em] text-[#183561]">{title}</h1>{description && <p className="mt-1 text-[12px] text-muted">{description}</p>}</div>{actions}</div>;
 }
 function ActionButton({ children, onClick, icon: Icon, variant = "primary", disabled = false }: { children: ReactNode; onClick?: () => void; icon?: typeof Plus; variant?: "primary" | "secondary" | "ghost"; disabled?: boolean }) {
-  const classes = variant === "primary" ? "border-[#315e53] bg-[#315e53] text-white hover:bg-[#284e45]" : variant === "secondary" ? "border-line bg-white text-[#27352f] hover:bg-[#f8faf9]" : "border-transparent bg-transparent text-[#67737d] hover:bg-[#f1f4f2]";
+  const classes = variant === "primary"
+    ? "border-[#183561] bg-[#183561] text-white hover:bg-[#0f4ba3] hover:border-[#0f4ba3]"
+    : variant === "secondary"
+      ? "border-line bg-white text-[#183561] hover:bg-[#f2f2f2]"
+      : "border-transparent bg-transparent text-[#4b5563] hover:bg-[#f2f2f2]";
   return <button type="button" disabled={disabled} onClick={onClick} className={`inline-flex h-9 items-center justify-center gap-2 rounded-lg border px-3.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${classes}`}>{Icon && <Icon size={14} strokeWidth={1.8} />}{children}</button>;
 }
 
@@ -132,43 +198,78 @@ export default function CRMWorkspace() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [powerAutomateConfigured, setPowerAutomateConfigured] = useState(false);
   const [user, setUser] = useState<ApiEnvelope["user"]>(null);
+  const [accessError, setAccessError] = useState<"unauthenticated" | "must-change-password" | "not-member" | null>("unauthenticated");
   const [saveStatus, setSaveStatus] = useState("Loading workspace…");
   const [search, setSearch] = useState("");
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
+  const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [createOpportunityOpen, setCreateOpportunityOpen] = useState(false);
   const [createQuoteOpen, setCreateQuoteOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [productOpen, setProductOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [opportunityDraft, setOpportunityDraft] = useState({ title: "", company: "", contact: "", amount: "", currency: "USD" as CurrencyCode });
-  const [quoteDraft, setQuoteDraft] = useState({ opportunityId: "", customer: "Northstar Logistics", contact: "Samira Hasan", currency: "USD" as CurrencyCode, fxRate: "1", taxPercent: "0", validUntil: "2027-01-17", billTo: EXAMPLE_CUSTOMERS[0].address, shipTo: EXAMPLE_CUSTOMERS[0].shipping });
-  const [activityDraft, setActivityDraft] = useState({ kind: "note" as ActivityKind, title: "", body: "" });
+  const [quoteDraft, setQuoteDraft] = useState({ opportunityId: "", customer: "", contact: "", contactEmail: "", contactPhone: "", currency: "USD" as CurrencyCode, fxRate: "1", usdToIqdRate: String(DEFAULT_USD_TO_IQD_RATE), taxPercent: "0", validUntil: defaultDateDaysAhead(30), billTo: "", shipTo: "" });
+  const [activityDraft, setActivityDraft] = useState({ kind: "note" as ActivityKind, title: "", body: "", url: "" });
   const [productDraft, setProductDraft] = useState({ sku: "", name: "", category: "Services", description: "", unitCost: "0" });
   const [memberDraft, setMemberDraft] = useState("");
   const [settingsTab, setSettingsTab] = useState<"workspace" | "documents" | "members">("workspace");
   const [integrationNotice, setIntegrationNotice] = useState("");
+  const [exportNotice, setExportNotice] = useState("");
+
+  // Auth form states
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const [pwCurrent, setPwCurrent] = useState("");
+  const [pwNext, setPwNext] = useState("");
+  const [pwConfirm, setPwConfirm] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState("");
+  const [pwSuccess, setPwSuccess] = useState("");
+
   const lastSavedRef = useRef("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshWorkspace = useCallback(async () => {
     setSaveStatus("Loading workspace…");
     try {
-      const response = await fetch("/api/crm/state", { cache: "no-store", credentials: "same-origin" });
-      if (!response.ok) throw new Error("Workspace unavailable");
+      const response = await fetch("/api/crm/state", { cache: "no-store", credentials: "include" });
+      if (!response.ok) {
+        if (response.status === 401) {
+          setAccessError("unauthenticated");
+          setUser(null);
+        } else if (response.status === 403) {
+          const payload = await response.json().catch(() => ({})) as { mustChangePassword?: boolean; user?: ApiEnvelope["user"] };
+          if (payload.user) setUser(payload.user);
+          setAccessError(payload.mustChangePassword ? "must-change-password" : "not-member");
+        } else {
+          setAccessError("unauthenticated");
+        }
+        setPersistent(false);
+        setCanWrite(false);
+        setIsAdmin(false);
+        return;
+      }
+      setAccessError(null);
       const data = await response.json() as ApiEnvelope;
-      setState(data.state);
+      const normalizedState = normalizeWorkspaceState(data.state);
+      setState(normalizedState);
       setRevision(data.revision);
       setPersistent(data.persistent);
       setCanWrite(data.canWrite);
       setIsAdmin(data.isAdmin);
       setPowerAutomateConfigured(Boolean(data.powerAutomateConfigured));
       setUser(data.user);
-      lastSavedRef.current = JSON.stringify(data.state);
-      setSaveStatus(data.persistent ? (data.canWrite ? "All changes saved" : "Read-only preview") : "Demo data · database setup required");
+      lastSavedRef.current = JSON.stringify(normalizedState);
+      setSaveStatus(data.persistent ? (data.canWrite ? "All changes saved" : "Read-only access") : "Database setup required");
     } catch {
       setPersistent(false);
       setCanWrite(false);
-      setSaveStatus("Demo data · could not reach the CRM service");
+      setAccessError("unauthenticated");
+      setSaveStatus("Could not reach the CRM service");
     } finally {
       setReady(true);
     }
@@ -177,7 +278,7 @@ export default function CRMWorkspace() {
   useEffect(() => { void refreshWorkspace(); }, [refreshWorkspace]);
 
   useEffect(() => {
-    if (!ready || !canWrite || !persistent) return;
+    if (!ready || accessError || !canWrite || !persistent) return;
     const serialized = JSON.stringify(state);
     if (serialized === lastSavedRef.current) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -187,9 +288,13 @@ export default function CRMWorkspace() {
         const response = await fetch("/api/crm/state", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
+          credentials: "include",
           body: JSON.stringify({ revision, state }),
         });
+        if (response.status === 401) {
+          setAccessError("unauthenticated");
+          return;
+        }
         if (!response.ok) {
           const error = await response.json().catch(() => ({})) as { error?: string };
           setSaveStatus(response.status === 409 ? "A teammate changed the workspace · reload" : error.error || "Unable to save");
@@ -204,22 +309,155 @@ export default function CRMWorkspace() {
       }
     }, 550);
     return () => { if (saveTimer.current) clearTimeout(saveTimer.current); };
-  }, [state, revision, ready, canWrite, persistent]);
+  }, [state, revision, ready, accessError, canWrite, persistent]);
+
+  const handleLogin = async (event: FormEvent) => {
+    event.preventDefault();
+    setLoginError("");
+    setLoginBusy(true);
+    try {
+      const response = await fetch("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ email: loginEmail.trim().toLowerCase(), password: loginPassword }),
+      });
+      const data = await response.json().catch(() => ({})) as { message?: string; error?: { message?: string } | string };
+      if (!response.ok) {
+        const errText = typeof data.error === "string" ? data.error : data.error?.message || data.message || "Invalid email or password.";
+        setLoginError(errText);
+        return;
+      }
+      setLoginPassword("");
+      await refreshWorkspace();
+    } catch {
+      setLoginError("Unable to reach the sign-in service. Please try again.");
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await fetch("/api/auth/sign-out", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: "{}",
+      });
+    } catch {
+      // Clear local state regardless
+    }
+    setUser(null);
+    setCanWrite(false);
+    setIsAdmin(false);
+    setSelectedQuoteId(null);
+    setSelectedOpportunityId(null);
+    setAccessError("unauthenticated");
+  };
+
+  const handleChangePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    setPwError("");
+    setPwSuccess("");
+    if (pwNext.length < 10) {
+      setPwError("New password must be at least 10 characters long.");
+      return;
+    }
+    if (pwNext !== pwConfirm) {
+      setPwError("New password and confirmation do not match.");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const response = await fetch("/api/crm/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ currentPassword: pwCurrent, newPassword: pwNext }),
+      });
+      const payload = await response.json().catch(() => ({})) as { error?: string; ok?: boolean };
+      if (!response.ok) {
+        setPwError(payload.error || "Unable to update password. Check your current password.");
+        return;
+      }
+      setPwCurrent("");
+      setPwNext("");
+      setPwConfirm("");
+      if (accessError === "must-change-password") {
+        await refreshWorkspace();
+      } else {
+        setPwSuccess("Password updated successfully.");
+        setTimeout(() => { setChangePasswordOpen(false); setPwSuccess(""); }, 1200);
+      }
+    } catch {
+      setPwError("Unable to reach the password update service.");
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const updateState = useCallback((updater: (current: WorkspaceState) => WorkspaceState) => {
     setState(current => updater(current));
   }, []);
   const selectedQuote = state.quotations.find(quote => quote.id === selectedQuoteId) ?? null;
+  const selectedOpportunity = state.opportunities.find(opportunity => opportunity.id === selectedOpportunityId) ?? null;
   const updateQuote = (quoteId: string, updater: (quote: Quotation) => Quotation) => updateState(current => ({ ...current, quotations: current.quotations.map(quote => quote.id === quoteId ? updater(quote) : quote) }));
+
+  const findCustomerRecord = (name: string) => state.customers.find(item => item.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const customerAddressDefault = (name: string) => {
+    const match = findCustomerRecord(name);
+    if (!match) return "";
+    return [match.name, match.note].filter(Boolean).join("\n");
+  };
+
+  const uploadReference = async (entityType: "quote" | "opportunity", entityId: string, file: File): Promise<void> => {
+    if (file.size > 20 * 1024 * 1024) throw new Error("Reference files must be 20 MB or smaller.");
+    const response = await fetch("/api/crm/attachments", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-CRM-Entity-Type": entityType,
+        "X-CRM-Entity-Id": entityId,
+        "X-File-Name": encodeURIComponent(file.name),
+        "X-File-Type": file.type || "application/octet-stream",
+      },
+      credentials: "include",
+      body: file,
+    });
+    const result = await response.json().catch(() => ({})) as { attachment?: FileAttachment; error?: string };
+    if (!response.ok || !result.attachment) throw new Error(result.error || "Unable to upload this reference file.");
+    const attachment = result.attachment;
+    if (entityType === "quote") {
+      updateQuote(entityId, current => ({ ...current, attachments: [...(current.attachments ?? []), attachment] }));
+    } else {
+      updateState(current => ({
+        ...current,
+        opportunities: current.opportunities.map(item => item.id === entityId ? { ...item, attachments: [...(item.attachments ?? []), attachment] } : item),
+      }));
+    }
+  };
+
   const sectionLabel = NAV.find(item => item.id === section)?.label ?? (section === "settings" ? "Workspace settings" : section === "integrations" ? "Integrations" : "Overview");
-  const navigate = (next: Section) => { setSelectedQuoteId(null); router.push(next === "overview" ? "/" : `/${next}`); };
-  const signIn = () => { try { startLogin(); } catch { setSaveStatus("Sign-in is not configured for this project yet"); } };
+  const navigate = (next: Section) => { setSelectedQuoteId(null); setSelectedOpportunityId(null); router.push(next === "overview" ? "/" : `/${next}`); };
 
   const saveOpportunity = (event: FormEvent) => {
     event.preventDefault();
     if (!opportunityDraft.title.trim()) return;
+    const matchedCustomer = findCustomerRecord(opportunityDraft.company);
     const created: Opportunity = {
-      id: newId(), title: opportunityDraft.title.trim(), company: opportunityDraft.company.trim(), contact: opportunityDraft.contact.trim(), stage: "New", amount: Math.max(0, Number(opportunityDraft.amount) || 0), currency: opportunityDraft.currency, owner: user?.name || user?.email || "Workspace owner", source: "manual", updatedAt: new Date().toISOString(),
+      id: newId(),
+      title: opportunityDraft.title.trim(),
+      company: opportunityDraft.company.trim(),
+      customerId: matchedCustomer?.id,
+      contact: opportunityDraft.contact.trim(),
+      contactEmail: matchedCustomer?.contacts.find(c => c.name.toLowerCase() === opportunityDraft.contact.trim().toLowerCase())?.email,
+      stage: "New",
+      amount: Math.max(0, Number(opportunityDraft.amount) || 0),
+      currency: opportunityDraft.currency,
+      owner: user?.name || user?.email || "Workspace owner",
+      source: "manual",
+      updatedAt: new Date().toISOString(),
     };
     updateState(current => ({ ...current, opportunities: [created, ...current.opportunities] }));
     setOpportunityDraft({ title: "", company: "", contact: "", amount: "", currency: "USD" });
@@ -229,16 +467,45 @@ export default function CRMWorkspace() {
   const saveQuotation = (event: FormEvent) => {
     event.preventDefault();
     const opportunity = state.opportunities.find(item => item.id === quoteDraft.opportunityId);
-    const customer = EXAMPLE_CUSTOMERS.find(item => item.name === quoteDraft.customer);
-    const contact = EXAMPLE_CONTACTS.find(item => item.name === quoteDraft.contact);
-    const number = `QT-${new Date().getFullYear()}-${String(state.quotations.length + 19).padStart(3, "0")}`;
+    const customerRecord = findCustomerRecord(quoteDraft.customer);
+    const contactRecord = customerRecord?.contacts.find(person => person.name.toLowerCase() === quoteDraft.contact.trim().toLowerCase());
+    const { number, sequence } = nextAvailableQuotationNumber(state.quotations, state.settings.quoteNumbering);
+    const customerName = quoteDraft.customer.trim() || "To Be Selected";
     const created: Quotation = {
-      id: newId(), number, opportunityId: opportunity?.id ?? "", title: opportunity?.title || quoteDraft.customer, customer: quoteDraft.customer, contact: quoteDraft.contact, contactEmail: contact?.email ?? "", billTo: quoteDraft.billTo || customer?.address || "", shipTo: quoteDraft.shipTo || customer?.shipping || "", status: "Draft", currency: quoteDraft.currency, fxRate: Math.max(0.000001, Number(quoteDraft.fxRate) || 1), taxPercent: Math.max(0, Number(quoteDraft.taxPercent) || 0), validUntil: quoteDraft.validUntil, owner: user?.name || user?.email || "Workspace owner", design: state.settings.defaultDesign, items: [], timeline: [{ id: newId(), kind: "note", title: "Quotation created", body: opportunity ? `Created from opportunity “${opportunity.title}”.` : "New quotation draft.", author: user?.name || "Workspace owner", occurredAt: new Date().toISOString() }], createdAt: new Date().toISOString(),
+      id: newId(),
+      number,
+      opportunityId: opportunity?.id ?? "",
+      title: opportunity?.title || customerName,
+      customer: customerName,
+      contact: quoteDraft.contact.trim(),
+      contactEmail: quoteDraft.contactEmail.trim() || contactRecord?.email || "",
+      contactPhone: quoteDraft.contactPhone.trim() || contactRecord?.phone || "",
+      paymentTerms: "",
+      billTo: quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
+      shipTo: quoteDraft.shipTo || quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
+      status: "Draft",
+      currency: quoteDraft.currency,
+      fxRate: Math.max(0.000001, Number(quoteDraft.fxRate) || 1),
+      taxPercent: Math.max(0, Number(quoteDraft.taxPercent) || 0),
+      validUntil: quoteDraft.validUntil,
+      owner: user?.name || user?.email || "Workspace owner",
+      design: state.settings.defaultDesign,
+      showAuthorization: false,
+      showSignature: false,
+      items: [],
+      timeline: [{ id: newId(), kind: "note", title: "Quotation created", body: opportunity ? `Created from opportunity “${opportunity.title}”.` : "New quotation draft.", author: user?.name || user?.email || "Workspace owner", occurredAt: new Date().toISOString() }],
+      createdAt: new Date().toISOString(),
+      usdToIqdRate: Math.max(0.000001, Number(quoteDraft.usdToIqdRate) || DEFAULT_USD_TO_IQD_RATE),
     };
-    updateState(current => ({ ...current, quotations: [created, ...current.quotations] }));
-    setSelectedQuoteId(created.id);
+    updateState(current => ({
+      ...current,
+      quotations: [created, ...current.quotations],
+      settings: { ...current.settings, quoteNumbering: { ...current.settings.quoteNumbering, nextSequence: Math.max(current.settings.quoteNumbering.nextSequence, sequence + 1) } },
+    }));
+    if (section === "opportunities") setSelectedQuoteId(null);
+    else setSelectedQuoteId(created.id);
     setCreateQuoteOpen(false);
-    setQuoteDraft({ opportunityId: "", customer: "Northstar Logistics", contact: "Samira Hasan", currency: "USD", fxRate: "1", taxPercent: "0", validUntil: "2027-01-17", billTo: EXAMPLE_CUSTOMERS[0].address, shipTo: EXAMPLE_CUSTOMERS[0].shipping });
+    setQuoteDraft({ opportunityId: "", customer: "", contact: "", contactEmail: "", contactPhone: "", currency: "USD", fxRate: "1", usdToIqdRate: String(DEFAULT_USD_TO_IQD_RATE), taxPercent: "0", validUntil: defaultDateDaysAhead(30), billTo: "", shipTo: "" });
   };
 
   const addWriteInItem = (quote: Quotation) => {
@@ -253,18 +520,46 @@ export default function CRMWorkspace() {
   const addTimelineEntry = (event: FormEvent, quote: Quotation) => {
     event.preventDefault();
     if (!activityDraft.title.trim()) return;
-    const entry: QuoteActivity = { id: newId(), kind: activityDraft.kind, title: activityDraft.title.trim(), body: activityDraft.body.trim(), author: user?.name || user?.email || "Workspace owner", occurredAt: new Date().toISOString() };
+    const entry: QuoteActivity = { id: newId(), kind: activityDraft.kind, title: activityDraft.title.trim(), body: activityDraft.body.trim(), url: isHttpUrl(activityDraft.url.trim()) ? activityDraft.url.trim() : undefined, author: user?.name || user?.email || "Workspace owner", occurredAt: new Date().toISOString() };
     updateQuote(quote.id, current => ({ ...current, timeline: [entry, ...current.timeline] }));
-    setActivityDraft({ kind: "note", title: "", body: "" });
+    setActivityDraft({ kind: "note", title: "", body: "", url: "" });
     setTimelineOpen(false);
+  };
+
+  const openQuoteForOpportunity = (opportunity: Opportunity) => {
+    const customerRecord = findCustomerRecord(opportunity.company);
+    const primaryContact = customerRecord?.contacts.find(c => c.name.toLowerCase() === opportunity.contact.toLowerCase()) ?? customerRecord?.contacts[0];
+    const address = customerAddressDefault(opportunity.company);
+    setQuoteDraft(current => ({
+      ...current,
+      opportunityId: opportunity.id,
+      customer: opportunity.company || customerRecord?.name || "",
+      contact: opportunity.contact || primaryContact?.name || "",
+      contactEmail: opportunity.contactEmail || primaryContact?.email || "",
+      contactPhone: primaryContact?.phone || "",
+      billTo: address || opportunity.company || "",
+      shipTo: address || opportunity.company || "",
+    }));
+    setCreateQuoteOpen(true);
   };
 
   const openNewQuote = () => {
     const opportunity = state.opportunities.find(item => !["Won", "Lost"].includes(item.stage));
-    const customer = opportunity?.company || "Northstar Logistics";
-    const address = EXAMPLE_CUSTOMERS.find(item => item.name === customer) ?? EXAMPLE_CUSTOMERS[0];
-    const contact = EXAMPLE_CONTACTS.find(item => item.name === opportunity?.contact) ?? EXAMPLE_CONTACTS[0];
-    setQuoteDraft(current => ({ ...current, opportunityId: opportunity?.id ?? "", customer, contact: contact.name, billTo: address.address, shipTo: address.shipping }));
+    const fallbackCustomer = state.customers[0];
+    const customerName = opportunity?.company || fallbackCustomer?.name || "";
+    const customerRecord = findCustomerRecord(customerName) ?? fallbackCustomer;
+    const primaryContact = customerRecord?.contacts[0];
+    const address = customerAddressDefault(customerName);
+    setQuoteDraft(current => ({
+      ...current,
+      opportunityId: opportunity?.id ?? "",
+      customer: customerName,
+      contact: opportunity?.contact || primaryContact?.name || "",
+      contactEmail: opportunity?.contactEmail || primaryContact?.email || "",
+      contactPhone: primaryContact?.phone || "",
+      billTo: address || customerName,
+      shipTo: address || customerName,
+    }));
     setCreateQuoteOpen(true);
   };
 
@@ -272,24 +567,55 @@ export default function CRMWorkspace() {
     const XLSX = await import("xlsx");
     const fields = state.settings.exportFields;
     const totals = calculateQuoteTotals(quote);
+    const supplierName = state.settings.documentSupplierName || state.settings.workspaceName;
+    const supplierContact = [
+      state.settings.documentContactName || quote.owner,
+      state.settings.documentContactPhone,
+      state.settings.documentContactEmail,
+    ].filter(Boolean).join(" · ");
     const summary: Array<Array<string | number>> = [
-      [state.settings.workspaceName, "Quotation"], ["Quotation number", quote.number], ["Title", quote.title], ["Customer", quote.customer], ["Contact", quote.contact], ["Status", quote.status], ["Valid until", quote.validUntil], ["Currency", quote.currency],
+      [supplierName, "QUOTATION"],
+      ["Supplier / Prepared By", supplierContact || quote.owner],
     ];
-    if (fields.showBillTo) summary.push(["Bill To", quote.billTo]);
-    if (fields.showShipTo) summary.push(["Ship To", quote.shipTo]);
+    if (fields.showQuoteNumber) summary.push(["Quotation number", quote.number]);
+    if (quote.clientReference?.trim()) summary.push(["Client ref. / RFQ", quote.clientReference]);
+    if (quote.quickbooksQuoteNumber?.trim()) summary.push(["QuickBooks quotation no.", quote.quickbooksQuoteNumber]);
+    if (fields.showTitle) summary.push(["Title", quote.title]);
+    if (fields.showCustomer) summary.push(["Customer", quote.customer]);
+    if (fields.showContact) summary.push(["Contact", quote.contact]);
+    if (fields.showContactEmail && quote.contactEmail) summary.push(["Contact email", quote.contactEmail]);
+    if (fields.showContactPhone && quote.contactPhone) summary.push(["Contact phone", quote.contactPhone]);
+    if (state.settings.showPaymentDetails && quote.paymentTerms?.trim()) summary.push(["Payment terms", quote.paymentTerms]);
+    if (fields.showOwner) summary.push(["Prepared by", quote.owner]);
+    if (fields.showStatus) summary.push(["Status", quote.status]);
+    if (fields.showValidUntil) summary.push(["Valid until", quote.validUntil]);
+    if (fields.showCurrency) summary.push(["Currency", quote.currency]);
+    const sameBillShip = quote.billTo.trim() !== "" && quote.billTo.trim() === quote.shipTo.trim();
+    if (sameBillShip && (fields.showBillTo || fields.showShipTo)) summary.push(["Customer", quote.billTo]);
+    else { if (fields.showBillTo) summary.push(["Bill To", quote.billTo]); if (fields.showShipTo) summary.push(["Ship To", quote.shipTo]); }
     if (fields.showFxRate) summary.push(["Exchange rate · 1 USD", quote.fxRate]);
-    if (fields.showTax) summary.push(["Tax rate", `${quote.taxPercent}%`]);
-    summary.push(["Cost subtotal", totals.costSubtotal], ["Markup amount", totals.markupAmount], ["Subtotal", totals.subtotal]);
-    if (fields.showTax) summary.push(["Tax", totals.taxAmount]);
-    summary.push(["Total", totals.total]);
+    if (fields.showCostSubtotal) summary.push(["Cost subtotal", totals.costSubtotal]);
+    if (fields.showMarkupAmount) summary.push(["Markup amount", totals.markupAmount]);
+    if (fields.showSubtotal) summary.push(["Subtotal", totals.subtotal]);
+    if (fields.showTaxTotal) summary.push(["Tax", totals.taxAmount]);
+    if (fields.showGrandTotal) summary.push(["Total", totals.total]);
     const columns = [
       ...(fields.showSku ? [{ key: "sku", label: fields.mapping.sku }] : []),
-      { key: "description", label: fields.mapping.description },
-      { key: "quantity", label: fields.mapping.quantity },
-      ...(fields.showUnitCost ? [{ key: "unitCost", label: "Unit cost" }] : []),
-      ...(fields.showMarkup ? [{ key: "markup", label: "Markup %" }] : []),
-      { key: "unitPrice", label: fields.mapping.unitPrice },
-      { key: "lineTotal", label: fields.mapping.lineTotal },
+      ...(fields.showDescription ? [{ key: "description", label: fields.mapping.description }] : []),
+      ...(fields.showQuantity ? [{ key: "quantity", label: fields.mapping.quantity }] : []),
+      ...(fields.showUnitCost ? [{ key: "unitCost", label: fields.mapping.unitCost }] : []),
+      ...(fields.showMarkup ? [{ key: "markup", label: fields.mapping.markup }] : []),
+      ...(fields.showDiscount ? [{ key: "discount", label: fields.mapping.discount }] : []),
+      ...(fields.showShippingCost ? [{ key: "shipping", label: fields.mapping.shippingCost }] : []),
+      ...(fields.showTax ? [{ key: "taxPercent", label: fields.mapping.taxPercent }, { key: "taxAmount", label: fields.mapping.taxAmount }] : []),
+      ...(fields.showWarranty ? [{ key: "warranty", label: fields.mapping.warranty }] : []),
+      ...(fields.showAvailability ? [{ key: "availability", label: fields.mapping.availability }] : []),
+      ...(fields.showSupplier ? [{ key: "supplier", label: fields.mapping.supplier }] : []),
+      ...(fields.showQuantityToShip ? [{ key: "toShip", label: fields.mapping.quantityToShip }] : []),
+      ...(fields.showQuantityShipped ? [{ key: "shipped", label: fields.mapping.quantityShipped }] : []),
+      ...(fields.showQuantityInvoiced ? [{ key: "invoiced", label: fields.mapping.quantityInvoiced }] : []),
+      ...(fields.showUnitPrice ? [{ key: "unitPrice", label: fields.mapping.unitPrice }] : []),
+      ...(fields.showLineTotal ? [{ key: "lineTotal", label: fields.mapping.lineTotal }] : []),
     ];
     const items = [columns.map(column => column.label), ...quote.items.map(item => columns.map(column => {
       if (column.key === "sku") return item.sku;
@@ -297,6 +623,16 @@ export default function CRMWorkspace() {
       if (column.key === "quantity") return item.quantity;
       if (column.key === "unitCost") return item.unitCost * quote.fxRate;
       if (column.key === "markup") return item.markupPercent;
+      if (column.key === "discount") return item.lineDiscountPercent ?? 0;
+      if (column.key === "shipping") return (item.shipCostPerUnit ?? 0) * item.quantity;
+      if (column.key === "taxPercent") return item.lineTaxPercent ?? quote.taxPercent;
+      if (column.key === "taxAmount") return quoteLineTotal(item, quote.fxRate) * Math.max(0, item.lineTaxPercent ?? quote.taxPercent) / 100;
+      if (column.key === "warranty") return item.warranty || "";
+      if (column.key === "availability") return item.availability || "";
+      if (column.key === "supplier") return [item.providerName, item.providerPhone].filter(Boolean).join(" · ");
+      if (column.key === "toShip") return item.quantityToShip ?? 0;
+      if (column.key === "shipped") return item.quantityShipped ?? 0;
+      if (column.key === "invoiced") return item.quantityInvoiced ?? 0;
       if (column.key === "unitPrice") return quoteUnitPrice(item, quote.fxRate);
       return quoteLineTotal(item, quote.fxRate);
     }))];
@@ -310,75 +646,165 @@ export default function CRMWorkspace() {
     XLSX.writeFile(workbook, `${quote.number}.xlsx`);
   };
 
-  const exportPdf = async (quote: Quotation) => {
-    const { jsPDF } = await import("jspdf");
-    const doc = new jsPDF({ unit: "mm", format: "a4" });
-    const palette = quote.design === "Bold" ? { brand: "#315e53", pale: "#e8f1ed" } : quote.design === "Paper" ? { brand: "#6c5b45", pale: "#f4efe6" } : { brand: "#315e53", pale: "#edf3f0" };
-    const fields = state.settings.exportFields;
-    const totals = calculateQuoteTotals(quote);
-    const brandColor = palette.brand;
-    doc.setFillColor(brandColor); doc.rect(0, 0, 210, 38, "F");
-    if (state.settings.quoteLogoDataUrl) {
-      try { doc.addImage(state.settings.quoteLogoDataUrl, state.settings.quoteLogoDataUrl.startsWith("data:image/jpeg") ? "JPEG" : "PNG", 15, 9, 21, 18, undefined, "FAST"); } catch { /* Invalid/unsupported image: keep the wordmark fallback. */ }
+  const exportPdf = async (quote: Quotation, format: "iqd" | "usd" | "technical") => {
+    try {
+      await createQuotationPdf(quote, format, state.settings);
+      setExportNotice("");
+    } catch (error) {
+      setExportNotice(error instanceof Error ? error.message : "Unable to generate the PDF.");
     }
-    doc.setTextColor(255, 255, 255); doc.setFontSize(16); doc.setFont("helvetica", "bold");
-    doc.text(state.settings.workspaceName, state.settings.quoteLogoDataUrl ? 41 : 15, 17);
-    doc.setFontSize(9); doc.setFont("helvetica", "normal"); doc.text("CUSTOMER QUOTATION", 15, 29);
-    doc.setFontSize(11); doc.text(quote.number, 195, 17, { align: "right" });
-    doc.setFontSize(8); doc.text(`Valid until ${quote.validUntil || "—"}`, 195, 28, { align: "right" });
-    doc.setTextColor(31, 42, 47); doc.setFontSize(13); doc.setFont("helvetica", "bold"); doc.text(quote.title, 15, 50);
-    doc.setFontSize(9); doc.setFont("helvetica", "normal"); doc.text(`Customer  ${quote.customer}`, 15, 58); doc.text(`Contact  ${quote.contact}${quote.contactEmail ? ` · ${quote.contactEmail}` : ""}`, 15, 64);
-    let y = 75;
-    if (fields.showBillTo || fields.showShipTo) {
-      const boxes = [fields.showBillTo ? ["BILL TO", quote.billTo] : null, fields.showShipTo ? ["SHIP TO", quote.shipTo] : null].filter(Boolean) as string[][];
-      const width = 180 / boxes.length;
-      boxes.forEach((box, index) => {
-        const x = 15 + index * (width + 8);
-        doc.setFillColor(palette.pale); doc.roundedRect(x, y, width, 32, 2, 2, "F");
-        doc.setTextColor(brandColor); doc.setFontSize(7); doc.setFont("helvetica", "bold"); doc.text(box[0], x + 4, y + 7);
-        doc.setTextColor(55, 62, 66); doc.setFontSize(8); doc.setFont("helvetica", "normal");
-        doc.text(box[1].split("\n").slice(0, 4), x + 4, y + 14, { maxWidth: width - 8 });
-      });
-      y += 42;
-    }
-    const headings = [
-      ...(fields.showSku ? [fields.mapping.sku] : []), fields.mapping.description, fields.mapping.quantity,
-      ...(fields.showUnitCost ? ["Cost"] : []), ...(fields.showMarkup ? ["Markup"] : []), fields.mapping.unitPrice, fields.mapping.lineTotal,
-    ];
-    const widths = headings.map((_, index) => index === (fields.showSku ? 1 : 0) ? 59 : Math.max(15, 160 / headings.length));
-    doc.setFillColor(brandColor); doc.rect(15, y, 180, 9, "F");
-    doc.setTextColor(255, 255, 255); doc.setFontSize(7); doc.setFont("helvetica", "bold");
-    let x = 18;
-    headings.forEach((heading, index) => { doc.text(heading, x, y + 6); x += widths[index]; });
-    y += 9;
-    doc.setFont("helvetica", "normal"); doc.setTextColor(44, 53, 55); doc.setFontSize(7.5);
-    quote.items.forEach((item, rowIndex) => {
-      const lineHeight = Math.max(9, Math.ceil(doc.getTextDimensions(item.description, { maxWidth: 55 }).h) + 4);
-      if (y > 258) { doc.addPage(); y = 20; }
-      if (rowIndex % 2 === 1) { doc.setFillColor(248, 249, 248); doc.rect(15, y, 180, lineHeight, "F"); }
-      const values = [
-        ...(fields.showSku ? [item.sku || "—"] : []), item.description, String(item.quantity),
-        ...(fields.showUnitCost ? [money(item.unitCost * quote.fxRate, quote.currency)] : []), ...(fields.showMarkup ? [`${item.markupPercent}%`] : []),
-        money(quoteUnitPrice(item, quote.fxRate), quote.currency), money(quoteLineTotal(item, quote.fxRate), quote.currency),
-      ];
-      let colX = 18;
-      values.forEach((value, index) => {
-        const rightAlign = index >= values.length - 2;
-        doc.text(String(value), rightAlign ? colX + widths[index] - 4 : colX, y + 6, { maxWidth: widths[index] - 4, align: rightAlign ? "right" : "left" });
-        colX += widths[index];
-      });
-      y += lineHeight;
+  };
+
+  const exportItemsExcel = async (quote: Quotation) => {
+    const XLSX = await import("xlsx");
+    const headers = ["Item ID", "Source", "SKU", "Description", "Quantity", "Cost", "Markup %", "Manual Sale Unit Price", "Line Tax %", "Supplier Information", "Qty To Be Shipped", "Qty Shipped"];
+    const rows: Array<Array<string | number>> = quote.items.map(item => [
+      item.id, item.source, item.sku, item.description, item.quantity, item.unitCost, item.markupPercent,
+      item.salePrice ?? "", item.lineTaxPercent ?? "",
+      [item.providerName ?? "", item.providerPhone ? `Phone: ${item.providerPhone}` : ""].filter(Boolean).join("\n"),
+      item.quantityToShip ?? 0, item.quantityShipped ?? 0,
+    ]);
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    sheet["!cols"] = headers.map(header => ({ wch: Math.max(14, header.length + 3) }));
+    const guide = XLSX.utils.aoa_to_sheet([
+      ["Quotation item spreadsheet schema"],
+      ["Edit rows on the Items sheet, keeping its header names. Re-import to replace this quotation's item lines."],
+      ["Manual Sale Unit Price", "Leave blank to calculate from Cost and Markup %."],
+      ["Line Tax %", "Leave blank to use the quotation-level tax rate."],
+      ["Supplier Information", "Supplier name on line one; optional phone on a line beginning Phone:."],
+      ["Qty Shipped", "Read-only tracking value; imports cannot change shipped quantities."],
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Items");
+    XLSX.utils.book_append_sheet(workbook, guide, "Schema");
+    XLSX.writeFile(workbook, `${quote.number}-items.xlsx`);
+  };
+
+  const importItemsExcel = async (quote: Quotation, file: File) => {
+    if (typeof window !== "undefined" && !window.confirm("Importing this spreadsheet will replace the quotation's current item lines. Shipped quantities will remain unchanged. Continue?")) return;
+    const XLSX = await import("xlsx");
+    const workbook = XLSX.read(await file.arrayBuffer());
+    const sheet = workbook.Sheets.Items ?? workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) { setSaveStatus("The workbook has no Items sheet"); return; }
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
+    const existing = new Map(quote.items.map(item => [item.id, item]));
+    const number = (value: unknown, fallback = 0) => value === "" || value == null ? fallback : Number.isFinite(Number(value)) ? Number(value) : fallback;
+    const optionalNumber = (value: unknown) => value === "" || value == null ? undefined : number(value);
+    const imported: QuoteItem[] = rows.flatMap(row => {
+      const description = String(row.Description ?? "").trim();
+      if (!description) return [];
+      const id = String(row["Item ID"] ?? "").trim();
+      const previous = existing.get(id);
+      const supplierText = String(row["Supplier Information"] ?? "").trim();
+      const supplierParts = supplierText.split(/\r?\n/).map(part => part.trim()).filter(Boolean);
+      const phoneLine = supplierParts.find(part => /^(phone|tel)\s*:/i.test(part)) ?? "";
+      const providerPhone = phoneLine ? phoneLine.replace(/^(phone|tel)\s*:\s*/i, "") : (supplierParts.length > 1 ? supplierParts[1] : "");
+      const providerName = supplierParts.find(part => part !== phoneLine) ?? "";
+      const salePrice = optionalNumber(row["Manual Sale Unit Price"]);
+      const lineTaxPercent = optionalNumber(row["Line Tax %"]);
+      return [{
+        ...(previous ?? {}),
+        id: previous?.id ?? newId(),
+        source: String(row.Source ?? "").toLowerCase() === "quickbooks" ? "quickbooks" : previous?.source ?? "write_in",
+        sku: String(row.SKU ?? "").trim(),
+        description,
+        quantity: Math.max(0, number(row.Quantity, 1)),
+        unitCost: Math.max(0, number(row.Cost)),
+        markupPercent: number(row["Markup %"], 30),
+        salePrice: salePrice === undefined ? undefined : Math.max(0, salePrice),
+        lineTaxPercent: lineTaxPercent === undefined ? undefined : Math.max(0, lineTaxPercent),
+        providerName,
+        providerPhone,
+        quantityToShip: Math.max(0, number(row["Qty To Be Shipped"])),
+        quantityShipped: previous?.quantityShipped ?? 0,
+      }];
     });
-    y += 5;
-    const summaryX = 124;
-    const summaryRows: Array<[string, number]> = [["Cost subtotal", totals.costSubtotal], ["Markup", totals.markupAmount], ["Subtotal", totals.subtotal]];
-    if (fields.showTax) summaryRows.push([`Tax (${quote.taxPercent}%)`, totals.taxAmount]);
-    summaryRows.forEach(([label, amount]) => { doc.setFontSize(8); doc.setTextColor(93, 103, 106); doc.text(label, summaryX, y); doc.setTextColor(44, 53, 55); doc.text(money(amount, quote.currency), 194, y, { align: "right" }); y += 6; });
-    doc.setFillColor(palette.pale); doc.roundedRect(summaryX - 3, y - 2, 74, 12, 1.5, 1.5, "F");
-    doc.setFont("helvetica", "bold"); doc.setFontSize(10); doc.setTextColor(brandColor); doc.text("TOTAL", summaryX, y + 5); doc.text(money(totals.total, quote.currency), 194, y + 5, { align: "right" });
-    y += 17;
-    if (fields.showFxRate) { doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(110, 120, 120); doc.text(`Exchange rate stored on quote: 1 USD = ${quote.fxRate.toLocaleString()} ${quote.currency}`, 15, y); }
-    doc.save(`${quote.number}.pdf`);
+    updateQuote(quote.id, current => ({ ...current, items: imported }));
+    setSaveStatus(`${imported.length} item${imported.length === 1 ? "" : "s"} imported`);
+  };
+
+  const exportPurchaseOrder = async (quote: Quotation) => {
+    const XLSX = await import("xlsx");
+    const groups = new Map<string, QuoteItem[]>();
+    for (const item of quote.items) {
+      const key = `${(item.providerName ?? "Unassigned").trim().toLowerCase()}\u0000${(item.providerPhone ?? "").trim()}`;
+      groups.set(key, [...(groups.get(key) ?? []), item]);
+    }
+    const supplierCompany = state.settings.documentSupplierName || state.settings.workspaceName;
+    const companyContact = [
+      state.settings.documentContactName || quote.owner,
+      state.settings.documentContactPhone,
+      state.settings.documentContactEmail,
+    ].filter(Boolean).join(" · ");
+    const rows: Array<Array<string | number>> = [
+      [supplierCompany, "PURCHASE ORDER"],
+      ["Company Contact", companyContact || quote.owner],
+      ["Quotation", quote.number],
+      ["Customer", quote.customer],
+      ["Requested by", quote.owner],
+      ["Currency", "USD"],
+      [],
+      ["Vendor / Supplier Information", "SKU", "Item Description", "Quantity", "Unit Cost", "Line Cost", "Shipping Status"],
+    ];
+    const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = [];
+    for (const items of groups.values()) {
+      const start = rows.length;
+      const first = items[0];
+      const info = [first.providerName || "Unassigned", first.providerPhone ? `Phone: ${first.providerPhone}` : ""].filter(Boolean).join("\n");
+      for (const item of items) {
+        const cost = item.providerUnitCost ?? item.unitCost;
+        rows.push([info, item.sku, item.description, item.quantity, cost, cost * item.quantity, item.purchaseOrderShippingStatus ?? "Pending"]);
+      }
+      if (items.length > 1) merges.push({ s: { r: start, c: 0 }, e: { r: rows.length - 1, c: 0 } });
+    }
+    if (quote.items.length === 0) rows.push(["", "", "No items", 0, 0, 0, "Pending"]);
+    const sheet = XLSX.utils.aoa_to_sheet(rows);
+    sheet["!cols"] = [{ wch: 28 }, { wch: 16 }, { wch: 42 }, { wch: 12 }, { wch: 16 }, { wch: 16 }, { wch: 18 }];
+    sheet["!merges"] = merges;
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Purchase Order");
+    XLSX.writeFile(workbook, `${quote.number}-purchase-order.xlsx`);
+  };
+
+  const exportDeliveryRequest = async (quote: Quotation) => {
+    const requestedItems = quote.items.map(item => ({
+      item,
+      quantity: Math.min(Math.max(0, item.quantityToShip ?? 0), Math.max(0, item.quantity - (item.quantityShipped ?? 0))),
+    })).filter(row => row.quantity > 0);
+    if (requestedItems.length === 0) {
+      setExportNotice("Enter a quantity to be shipped on at least one item line first.");
+      return;
+    }
+    try {
+      await createDeliveryRequestPdf(quote, state.settings);
+      setExportNotice("");
+      const occurredAt = new Date().toISOString();
+      updateQuote(quote.id, current => ({
+        ...current,
+        items: current.items.map(item => {
+          const requested = Math.min(Math.max(0, item.quantityToShip ?? 0), Math.max(0, item.quantity - (item.quantityShipped ?? 0)));
+          return { ...item, quantityShipped: (item.quantityShipped ?? 0) + requested, quantityToShip: 0 };
+        }),
+        timeline: [{ id: newId(), kind: "note", title: "Delivery request generated", body: `Generated a delivery request for ${requestedItems.reduce((sum, row) => sum + row.quantity, 0)} item units.`, author: user?.name || user?.email || quote.owner, occurredAt }, ...current.timeline],
+      }));
+    } catch (error) {
+      setExportNotice(error instanceof Error ? error.message : "Unable to generate the delivery request PDF.");
+    }
+  };
+
+  const returnShippedItems = (quote: Quotation, itemId: string, quantity: number) => {
+    const occurredAt = new Date().toISOString();
+    updateQuote(quote.id, current => {
+      const target = current.items.find(item => item.id === itemId);
+      if (!target) return current;
+      const result = returnShippedQuantity(target, quantity);
+      if (result.returnedQuantity <= 0) return current;
+      return {
+        ...current,
+        items: current.items.map(item => item.id === itemId ? result.item : item),
+        timeline: [{ id: newId(), kind: "note", title: "Shipment quantity returned/corrected", body: `${result.returnedQuantity} unit${result.returnedQuantity === 1 ? "" : "s"} removed from shipped quantity for ${target.description}.`, author: user?.name || user?.email || quote.owner, occurredAt }, ...current.timeline],
+      };
+    });
   };
 
   const uploadLogo = (event: ChangeEvent<HTMLInputElement>) => {
@@ -395,101 +821,451 @@ export default function CRMWorkspace() {
     event.target.value = "";
   };
 
-  const headline = state.opportunities.reduce((total, item) => ["Won", "Lost"].includes(item.stage) ? total : total + item.amount, 0);
-  const quoteTotal = state.quotations.reduce((total, quote) => total + calculateQuoteTotals(quote).total / Math.max(0.000001, quote.fxRate), 0);
-  const openQuotes = state.quotations.filter(quote => quote.status === "Draft" || quote.status === "Sent").length;
+  const uploadBanner = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg)$/.test(file.type) || file.size > 1024 * 1024) {
+      setSaveStatus("Choose a PNG/JPG document image under 1 MB");
+      event.target.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => updateState(current => ({ ...current, settings: { ...current.settings, quoteBannerDataUrl: String(reader.result || "") } }));
+    reader.readAsDataURL(file);
+    event.target.value = "";
+  };
 
-  const pageActions = section === "opportunities" ? <ActionButton icon={Plus} onClick={() => setCreateOpportunityOpen(true)} disabled={!canWrite || !persistent}>New opportunity</ActionButton> : section === "quotations" && !selectedQuote ? <ActionButton icon={Plus} onClick={openNewQuote} disabled={!canWrite || !persistent}>Create quotation</ActionButton> : section === "products" ? <ActionButton icon={Plus} onClick={() => setProductOpen(true)} disabled={!isAdmin || !persistent}>Add write-in product</ActionButton> : undefined;
+  const pageActions = section === "opportunities"
+    ? <ActionButton icon={Plus} onClick={() => setCreateOpportunityOpen(true)} disabled={!canWrite || !persistent}>New opportunity</ActionButton>
+    : section === "quotations" && !selectedQuote
+      ? <ActionButton icon={Plus} onClick={openNewQuote} disabled={!canWrite || !persistent}>Create quotation</ActionButton>
+      : section === "products"
+        ? <ActionButton icon={Plus} onClick={() => setProductOpen(true)} disabled={!isAdmin || !persistent}>Add write-in product</ActionButton>
+        : undefined;
+
+  // STRICT LOGIN-ONLY GATE: render nothing of the CRM shell until authenticated and authorized
+  if (!ready) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center bg-[#f2f2f2] px-4 text-[#183561]">
+        <div className="flex flex-col items-center gap-4">
+          <img src="/brand/high-tech-symbol.png" alt="High Tech Group" className="h-14 w-14 rounded-2xl shadow-sm"/>
+          <div className="flex items-center gap-2 text-[12px] font-medium text-[#5f6873]">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[#71f05f]"/>
+            Connecting to High Tech Group CRM…
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (accessError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#f2f2f2] px-4 py-10 text-ink">
+        <div className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-line bg-white shadow-xl">
+          <div className="htg-navy-gradient px-8 py-7 text-white">
+            <div className="flex items-center gap-3.5">
+              <img src="/brand/high-tech-symbol.png" alt="High Tech Group" className="h-11 w-11 rounded-xl border border-white/20 bg-white/10 object-contain p-1"/>
+              <div>
+                <div className="flex items-center gap-2">
+                  <p className="text-[16px] font-semibold tracking-tight text-white">High Tech Group</p>
+                  <span className="htg-brand-node"/>
+                </div>
+                <p className="mt-0.5 text-[10px] font-medium uppercase tracking-[.16em] text-white/75">Enterprise Sales &amp; Quotations CRM</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="px-8 py-7">
+            {accessError === "unauthenticated" && (
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <h1 className="text-[20px] font-semibold tracking-tight text-[#183561]">Sign in to your workspace</h1>
+                  <p className="mt-1 text-[12px] leading-5 text-muted">Use your <code className="rounded bg-[#f2f2f2] px-1 py-0.5 text-[11px] text-[#183561]">@hightech.iq</code> email address and password.</p>
+                </div>
+                {loginError && <div role="alert" className="rounded-lg border border-[#d84a4a]/30 bg-[#fbe9e9] px-3.5 py-2.5 text-[12px] font-medium text-[#b33232]">{loginError}</div>}
+                <Field label="Work email">
+                  <input autoFocus required type="email" autoComplete="email" placeholder="name@hightech.iq" className={inputClass} value={loginEmail} onChange={e => setLoginEmail(e.target.value)}/>
+                </Field>
+                <Field label="Password">
+                  <input required type="password" autoComplete="current-password" placeholder="Enter your password" className={inputClass} value={loginPassword} onChange={e => setLoginPassword(e.target.value)}/>
+                </Field>
+                <button type="submit" disabled={loginBusy} className="mt-2 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#183561] px-4 text-[13px] font-semibold text-white transition hover:bg-[#0f4ba3] disabled:opacity-50">
+                  <LockKeyhole size={15}/>{loginBusy ? "Signing in…" : "Sign in"}
+                </button>
+                <div className="flex items-center justify-between border-t border-line pt-4 text-[10px] text-muted">
+                  <span className="inline-flex items-center gap-1.5"><ShieldCheck size={12} className="text-[#0f4ba3]"/>Max 2 active devices</span>
+                  <span>Auto sign-out after 5h idle</span>
+                </div>
+              </form>
+            )}
+
+            {accessError === "must-change-password" && (
+              <form onSubmit={handleChangePassword} className="space-y-4">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#ebfcc4] px-2.5 py-1 text-[10px] font-semibold text-[#183561]"><KeyRound size={11}/>First-login security step</span>
+                  <h1 className="mt-3 text-[20px] font-semibold tracking-tight text-[#183561]">Set your new password</h1>
+                  <p className="mt-1 text-[12px] leading-5 text-muted">Signed in as <strong className="text-[#183561]">{user?.email || "your account"}</strong>. Replace your temporary password with a personal password of at least 10 characters.</p>
+                </div>
+                {pwError && <div role="alert" className="rounded-lg border border-[#d84a4a]/30 bg-[#fbe9e9] px-3.5 py-2.5 text-[12px] font-medium text-[#b33232]">{pwError}</div>}
+                <Field label="Current temporary password">
+                  <input autoFocus required type="password" autoComplete="current-password" className={inputClass} value={pwCurrent} onChange={e => setPwCurrent(e.target.value)}/>
+                </Field>
+                <Field label="New password" hint="Minimum 10 characters. Use uppercase, lowercase, numbers, and symbols.">
+                  <input required type="password" minLength={10} autoComplete="new-password" className={inputClass} value={pwNext} onChange={e => setPwNext(e.target.value)}/>
+                </Field>
+                <Field label="Confirm new password">
+                  <input required type="password" minLength={10} autoComplete="new-password" className={inputClass} value={pwConfirm} onChange={e => setPwConfirm(e.target.value)}/>
+                </Field>
+                <button type="submit" disabled={pwBusy} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#183561] px-4 text-[13px] font-semibold text-white transition hover:bg-[#0f4ba3] disabled:opacity-50">
+                  <KeyRound size={15}/>{pwBusy ? "Updating password…" : "Save new password & enter CRM"}
+                </button>
+                <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-line text-[12px] font-medium text-muted hover:bg-[#f2f2f2]">
+                  <LogOut size={13}/>Sign out
+                </button>
+              </form>
+            )}
+
+            {accessError === "not-member" && (
+              <div className="space-y-4 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#fbe9e9] text-[#d84a4a]"><LockKeyhole size={20}/></div>
+                <h1 className="text-[20px] font-semibold tracking-tight text-[#183561]">Workspace access required</h1>
+                <p className="text-[12px] leading-5 text-muted">The account <strong className="text-[#183561]">{user?.email || "currently signed in"}</strong> is not listed as an active High Tech Group CRM member. Ask your administrator to activate it under Settings → Members.</p>
+                <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#183561] px-4 text-[13px] font-semibold text-white transition hover:bg-[#0f4ba3]">
+                  <LogOut size={14}/>Sign out and switch account
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
-      <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-[236px] flex-col border-r border-line bg-white lg:flex">
+      <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-[240px] flex-col border-r border-line bg-white lg:flex">
         <div className="flex h-[66px] items-center gap-3 border-b border-line px-5">
-          <div className="relative flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#315e53] text-white"><span className="absolute left-[7px] top-[9px] h-[3px] w-4 rounded bg-white/60"/><span className="absolute left-[7px] top-[14px] h-[3px] w-[18px] rounded bg-white"/><span className="absolute left-[10px] top-[19px] h-[3px] w-4 rounded bg-white/75"/></div>
-          <div className="min-w-0"><p className="truncate text-[14px] font-semibold tracking-tight">{state.settings.workspaceName}</p><p className="mt-0.5 text-[10px] text-muted">SALES WORKSPACE</p></div>
+          <img src="/brand/high-tech-symbol.png" alt="High Tech Group" className="h-9 w-9 shrink-0 rounded-lg object-contain"/>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <p className="truncate text-[14px] font-semibold tracking-tight text-[#183561]">{state.settings.workspaceName}</p>
+              <span className="htg-brand-node shrink-0"/>
+            </div>
+            <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-[.14em] text-[#0f4ba3]">SALES WORKSPACE</p>
+          </div>
           <button className="ml-auto rounded-md p-1 text-muted hover:bg-canvas" aria-label="Workspace options" onClick={() => navigate("settings")}><ChevronDown size={15}/></button>
         </div>
-        <div className="px-3 pt-4"><div className="flex h-9 items-center gap-2 rounded-lg border border-line bg-[#fafbfb] px-3 text-[11px] text-muted"><Search size={13}/><input value={search} onChange={e => setSearch(e.target.value)} className="w-full bg-transparent outline-none placeholder:text-muted" placeholder="Search workspace"/><span className="rounded border border-line bg-white px-1.5 py-0.5 font-mono text-[9px]">⌘K</span></div></div>
+        <div className="px-3 pt-4"><div className="flex h-9 items-center gap-2 rounded-lg border border-line bg-[#f2f2f2]/60 px-3 text-[11px] text-muted"><Search size={13}/><input value={search} onChange={e => setSearch(e.target.value)} className="w-full bg-transparent text-ink outline-none placeholder:text-muted" placeholder="Search workspace"/><span className="rounded border border-line bg-white px-1.5 py-0.5 font-mono text-[9px]">⌘K</span></div></div>
         <nav className="flex-1 space-y-1 px-3 pt-5">
-          <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-[.13em] text-[#9aa3a9]">Workspace</p>
-          {NAV.map(item => { const Icon = item.icon; const active = section === item.id; return <button key={item.id} onClick={() => navigate(item.id)} className={classNames("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[12px] transition", active ? "bg-[#eaf2ee] font-medium text-[#315e53]" : "text-[#68747d] hover:bg-[#f4f6f5] hover:text-ink")}><Icon size={15} strokeWidth={1.8}/>{item.label}{item.id === "opportunities" && <span className="ml-auto text-[10px] tabular-nums text-[#89939a]">{state.opportunities.length}</span>}</button>; })}
+          <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-[.13em] text-[#7c8590]">Workspace</p>
+          {NAV.map(item => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button key={item.id} onClick={() => navigate(item.id)} className={classNames("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[12px] transition", active ? "bg-[#183561] font-medium text-white shadow-xs" : "text-[#4b5563] hover:bg-[#f2f2f2] hover:text-[#183561]")}>
+                <Icon size={15} strokeWidth={1.8} className={active ? "text-[#71f05f]" : ""}/>
+                {item.label}
+                {item.id === "opportunities" && <span className={classNames("ml-auto text-[10px] tabular-nums", active ? "text-white/80" : "text-muted")}>{state.opportunities.length}</span>}
+              </button>
+            );
+          })}
           <div className="my-4 border-t border-line"/>
-          <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-[.13em] text-[#9aa3a9]">Manage</p>
-          {[{ id: "integrations" as const, label: "Integrations", icon: Zap }, { id: "settings" as const, label: "Settings", icon: Settings2 }].map(item => { const Icon = item.icon; return <button key={item.id} onClick={() => navigate(item.id)} className={classNames("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[12px] transition", section === item.id ? "bg-[#eaf2ee] font-medium text-[#315e53]" : "text-[#68747d] hover:bg-[#f4f6f5]")}><Icon size={15} strokeWidth={1.8}/>{item.label}</button>; })}
-          <div className="mt-7 rounded-xl border border-[#e6eee9] bg-[#f6faf7] p-3.5"><div className="flex items-center gap-2"><Sparkles size={14} className="text-[#51806c]"/><span className="text-[11px] font-semibold text-[#34574a]">Quote desk</span></div><p className="mt-2 text-[10px] leading-4 text-[#71847a]">Create a quote from a product, opportunity, or customer conversation.</p><button onClick={openNewQuote} disabled={!canWrite || !persistent} className="mt-3 flex h-7 w-full items-center justify-center gap-1.5 rounded-md bg-[#315e53] text-[10px] font-medium text-white hover:bg-[#284e45] disabled:opacity-45"><Plus size={12}/>New quotation</button></div>
+          <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-[.13em] text-[#7c8590]">Manage</p>
+          {[{ id: "integrations" as const, label: "Integrations", icon: Zap }, { id: "settings" as const, label: "Settings", icon: Settings2 }].map(item => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button key={item.id} onClick={() => navigate(item.id)} className={classNames("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[12px] transition", active ? "bg-[#183561] font-medium text-white shadow-xs" : "text-[#4b5563] hover:bg-[#f2f2f2] hover:text-[#183561]")}>
+                <Icon size={15} strokeWidth={1.8} className={active ? "text-[#71f05f]" : ""}/>
+                {item.label}
+              </button>
+            );
+          })}
+          <div className="htg-navy-gradient mt-7 rounded-xl p-3.5 text-white shadow-sm">
+            <div className="flex items-center gap-2">
+              <Sparkles size={14} className="text-[#71f05f]"/>
+              <span className="text-[11px] font-semibold">Quote desk</span>
+            </div>
+            <p className="mt-2 text-[10px] leading-4 text-white/80">Create a branded quotation, purchase order, or delivery request.</p>
+            <button onClick={openNewQuote} disabled={!canWrite || !persistent} className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#71f05f] text-[11px] font-semibold text-[#183561] transition hover:bg-[#ebfcc4] disabled:opacity-45"><Plus size={13}/>New quotation</button>
+          </div>
         </nav>
         <div className="border-t border-line px-3 py-3">
-          <div className="flex items-center gap-2 rounded-lg p-2"><div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#edf1ed] text-[#567165]"><UserRound size={15}/></div><div className="min-w-0 flex-1"><p className="truncate text-[11px] font-medium">{user?.name || user?.email || "Preview visitor"}</p><p className="mt-0.5 truncate text-[10px] text-muted">{humanRole(user)}</p></div><button className="rounded-md p-1 text-muted hover:bg-canvas" title={saveStatus} onClick={() => { if (saveStatus.includes("reload")) void refreshWorkspace(); }}><Bell size={14}/></button></div>
-          {!canWrite && <button onClick={signIn} className="ml-2 mt-1 inline-flex items-center gap-1.5 text-[10px] font-medium text-[#315e53] hover:underline"><LockKeyhole size={12}/>Owner sign in to edit</button>}
+          <div className="flex items-center gap-2 rounded-lg p-1.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#183561] text-white"><UserRound size={15}/></div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-semibold text-[#183561]">{user?.name || user?.email || "Team member"}</p>
+              <p className="mt-0.5 truncate text-[10px] text-muted">{humanRole(user)}</p>
+            </div>
+            <button className="rounded-md p-1 text-muted hover:bg-canvas" title={saveStatus} onClick={() => { if (saveStatus.includes("reload")) void refreshWorkspace(); }}><Bell size={14}/></button>
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5 px-1">
+            <button type="button" onClick={() => { setPwError(""); setPwSuccess(""); setChangePasswordOpen(true); }} className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-line py-1 text-[10px] font-medium text-[#183561] hover:bg-[#f2f2f2]"><KeyRound size={11}/>Password</button>
+            <button type="button" onClick={() => void handleSignOut()} className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-line py-1 text-[10px] font-medium text-[#d84a4a] hover:bg-[#fbe9e9]"><LogOut size={11}/>Sign out</button>
+          </div>
         </div>
       </aside>
 
-      <div className="flex min-h-screen min-w-0 flex-1 flex-col lg:pl-[236px]">
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col lg:pl-[240px]">
         <header className="no-print sticky top-0 z-20 flex h-[58px] items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:px-8">
-          <div className="flex items-center gap-2 text-[11px] text-muted"><span>{state.settings.workspaceName}</span><ChevronRight size={13}/><span className="font-medium text-[#33413a]">{selectedQuote ? selectedQuote.number : sectionLabel}</span></div>
-          <div className="flex items-center gap-2"><div className="hidden items-center gap-2 border-r border-line pr-3 text-[10px] text-muted sm:flex"><span className={`h-1.5 w-1.5 rounded-full ${saveStatus.includes("saved") ? "bg-[#599071]" : saveStatus.includes("Loading") ? "bg-[#c79636]" : "bg-[#d17b52]"}`}/>{saveStatus}</div>{pageActions}{!canWrite && <button onClick={signIn} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[11px] font-medium hover:bg-canvas"><LockKeyhole size={13}/>Sign in</button>}</div>
+          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-[11px] text-muted">
+            <button type="button" onClick={() => navigate("overview")} className="rounded-sm font-medium hover:text-[#183561] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#183561]" aria-label={`${state.settings.workspaceName} overview`}>{state.settings.workspaceName}</button>
+            <ChevronRight size={13} aria-hidden="true"/>
+            <button type="button" onClick={() => selectedQuote ? setSelectedQuoteId(null) : selectedOpportunity ? setSelectedOpportunityId(null) : navigate(section)} className="rounded-sm font-semibold text-[#183561] hover:text-[#0f4ba3] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#183561]" aria-current="page" title={selectedQuote ? "Back to quotations" : selectedOpportunity ? "Back to opportunities" : `Open ${sectionLabel}`}>{selectedQuote ? selectedQuote.number : selectedOpportunity ? selectedOpportunity.title : sectionLabel}</button>
+          </nav>
+          <div className="flex items-center gap-2">
+            <div className="hidden items-center gap-2 border-r border-line pr-3 text-[10px] text-muted sm:flex">
+              <span className={`h-2 w-2 rounded-full ${saveStatus.includes("saved") ? "bg-[#71f05f]" : saveStatus.includes("Loading") ? "bg-[#e8b246]" : "bg-[#d84a4a]"}`}/>
+              {saveStatus}
+            </div>
+            {pageActions}
+            <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-[11px] font-medium text-[#183561] hover:bg-[#f2f2f2] lg:hidden"><LogOut size={13}/>Sign out</button>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-6 md:px-8 md:py-8">
-          {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent}/>} 
-          {section === "opportunities" && <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onQuote={(opportunity) => { setQuoteDraft(current => ({ ...current, opportunityId: opportunity.id, customer: opportunity.company || "Northstar Logistics", contact: opportunity.contact || "Samira Hasan" })); setCreateQuoteOpen(true); }}/>} 
-          {section === "quotations" && (selectedQuote ? <QuotationEditor quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={() => void exportPdf(selectedQuote)}/>
+          {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent} canAdmin={isAdmin && persistent} onPowerBiEmbedUrlChange={url => updateState(current => ({ ...current, settings: { ...current.settings, powerBiEmbedUrl: url } }))}/>}
+          {section === "opportunities" && (selectedOpportunity ? <OpportunityDetailView state={state} opportunity={selectedOpportunity} canWrite={canWrite && persistent} onBack={() => setSelectedOpportunityId(null)} onCreateQuote={() => openQuoteForOpportunity(selectedOpportunity)} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }} onUploadReference={file => uploadReference("opportunity", selectedOpportunity.id, file)} onStageChange={stage => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === selectedOpportunity.id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))}/> : <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onOpenOpportunity={item => setSelectedOpportunityId(item.id)} onCreateQuote={openQuoteForOpportunity} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }}/>) }
+          {section === "quotations" && (selectedQuote ? <QuotationEditor quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
             : <QuotationsView state={state} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)}/>)}
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
-          {section === "contacts" && <ContactsView state={state}/>}
-          {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
-          {section === "settings" && <SettingsView state={state} isAdmin={isAdmin && persistent} tab={settingsTab} setTab={setSettingsTab} updateState={updateState} memberDraft={memberDraft} setMemberDraft={setMemberDraft} uploadLogo={uploadLogo}/>}
+          {section === "contacts" && <ContactsView state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
+          {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} isAdmin={isAdmin && persistent} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
+          {section === "settings" && <SettingsView state={state} isAdmin={isAdmin && persistent} tab={settingsTab} setTab={setSettingsTab} updateState={updateState} memberDraft={memberDraft} setMemberDraft={setMemberDraft} uploadLogo={uploadLogo} uploadBanner={uploadBanner}/>}
         </main>
-        <footer className="no-print flex items-center justify-between border-t border-line px-4 py-3 text-[10px] text-[#9aa3a9] md:px-8"><span>{state.settings.workspaceName} · Sales workspace</span><span className="flex items-center gap-1.5"><ShieldCheck size={12}/>{persistent ? "Shared workspace" : "Preview sample data"}</span></footer>
+        <footer className="no-print flex items-center justify-between border-t border-line bg-white px-4 py-3 text-[10px] text-[#7c8590] md:px-8">
+          <span className="inline-flex items-center gap-2"><span className="htg-brand-node"/>{state.settings.workspaceName} · Sales &amp; Quotations CRM</span>
+          <span className="flex items-center gap-1.5"><ShieldCheck size={12} className="text-[#0f4ba3]"/>{persistent ? "Shared production workspace" : "Workspace offline"}</span>
+        </footer>
       </div>
 
-      {createOpportunityOpen && <Modal title="New opportunity" description="Start a customer request in your pipeline." onClose={() => setCreateOpportunityOpen(false)}><form onSubmit={saveOpportunity} className="space-y-4"><Field label="Opportunity name"><input autoFocus required className={inputClass} placeholder="e.g. Branch network upgrade" value={opportunityDraft.title} onChange={e => setOpportunityDraft({ ...opportunityDraft, title: e.target.value })}/></Field><div className="grid gap-3 sm:grid-cols-2"><Field label="Customer"><input className={inputClass} placeholder="Company name" value={opportunityDraft.company} onChange={e => setOpportunityDraft({ ...opportunityDraft, company: e.target.value })}/></Field><Field label="Primary contact"><input className={inputClass} placeholder="Contact name" value={opportunityDraft.contact} onChange={e => setOpportunityDraft({ ...opportunityDraft, contact: e.target.value })}/></Field></div><div className="grid gap-3 sm:grid-cols-[1fr_120px]"><Field label="Estimated amount"><input type="number" min="0" className={inputClass} placeholder="0" value={opportunityDraft.amount} onChange={e => setOpportunityDraft({ ...opportunityDraft, amount: e.target.value })}/></Field><Field label="Currency"><select className={selectClass} value={opportunityDraft.currency} onChange={e => setOpportunityDraft({ ...opportunityDraft, currency: e.target.value as CurrencyCode })}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field></div><div className="flex justify-end gap-2 border-t border-line pt-4"><ActionButton variant="secondary" onClick={() => setCreateOpportunityOpen(false)}>Cancel</ActionButton><button className="h-9 rounded-lg bg-[#315e53] px-4 text-[12px] font-medium text-white">Create opportunity</button></div></form></Modal>}
+      {/* Shared datalists backed by live SharePoint Customers & Contacts */}
+      <datalist id="crm-customers-list">
+        {state.customers.map(customer => <option key={customer.id} value={customer.name}/>)}
+      </datalist>
+      <datalist id="crm-contacts-list">
+        {state.customers.flatMap(customer => customer.contacts.map((contact, idx) => <option key={`${customer.id}-${idx}`} value={contact.name}>{customer.name}</option>))}
+      </datalist>
 
-      {createQuoteOpen && <Modal title="Create quotation" description="Link the quote to an opportunity, customer, and contact." onClose={() => setCreateQuoteOpen(false)} wide><form onSubmit={saveQuotation} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><Field label="From opportunity"><select className={selectClass} value={quoteDraft.opportunityId} onChange={e => { const opportunity = state.opportunities.find(item => item.id === e.target.value); const customer = EXAMPLE_CUSTOMERS.find(item => item.name === opportunity?.company) ?? EXAMPLE_CUSTOMERS[0]; setQuoteDraft(current => ({ ...current, opportunityId: e.target.value, customer: opportunity?.company || current.customer, contact: opportunity?.contact || current.contact, billTo: customer.address, shipTo: customer.shipping })); }}><option value="">Create without linking</option>{state.opportunities.map(item => <option value={item.id} key={item.id}>{item.title} · {item.company || "No customer"}</option>)}</select></Field><Field label="Customer / company"><select className={selectClass} value={quoteDraft.customer} onChange={e => { const customer = EXAMPLE_CUSTOMERS.find(item => item.name === e.target.value) ?? EXAMPLE_CUSTOMERS[0]; setQuoteDraft(current => ({ ...current, customer: e.target.value, billTo: customer.address, shipTo: customer.shipping })); }}>{EXAMPLE_CUSTOMERS.map(item => <option key={item.name}>{item.name}</option>)}</select></Field><Field label="Contact"><select className={selectClass} value={quoteDraft.contact} onChange={e => setQuoteDraft({ ...quoteDraft, contact: e.target.value })}>{EXAMPLE_CONTACTS.filter(person => !quoteDraft.customer || person.company === quoteDraft.customer).map(person => <option key={person.name}>{person.name}</option>)}</select></Field><Field label="Contact email"><input className={inputClass} value={EXAMPLE_CONTACTS.find(person => person.name === quoteDraft.contact)?.email || ""} readOnly/></Field></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Bill to"><textarea className={textAreaClass} value={quoteDraft.billTo} onChange={e => setQuoteDraft({ ...quoteDraft, billTo: e.target.value })}/></Field><Field label="Ship to"><textarea className={textAreaClass} value={quoteDraft.shipTo} onChange={e => setQuoteDraft({ ...quoteDraft, shipTo: e.target.value })}/></Field></div><div className="grid gap-4 sm:grid-cols-4"><Field label="Currency"><select className={selectClass} value={quoteDraft.currency} onChange={e => setQuoteDraft({ ...quoteDraft, currency: e.target.value as CurrencyCode, fxRate: e.target.value === "USD" ? "1" : quoteDraft.fxRate })}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field><Field label="Exchange rate · 1 USD"><input type="number" min="0.000001" step="any" className={inputClass} value={quoteDraft.fxRate} onChange={e => setQuoteDraft({ ...quoteDraft, fxRate: e.target.value })}/></Field><Field label="Tax %"><input type="number" min="0" step="0.01" className={inputClass} value={quoteDraft.taxPercent} onChange={e => setQuoteDraft({ ...quoteDraft, taxPercent: e.target.value })}/></Field><Field label="Valid until"><input type="date" className={inputClass} value={quoteDraft.validUntil} onChange={e => setQuoteDraft({ ...quoteDraft, validUntil: e.target.value })}/></Field></div><div className="flex justify-end gap-2 border-t border-line pt-4"><ActionButton variant="secondary" onClick={() => setCreateQuoteOpen(false)}>Cancel</ActionButton><button className="h-9 rounded-lg bg-[#315e53] px-4 text-[12px] font-medium text-white">Create draft</button></div></form></Modal>}
+      {exportNotice && <div role="status" className="no-print fixed bottom-5 right-5 z-40 flex max-w-sm items-start gap-3 rounded-xl border border-line bg-white p-4 shadow-xl"><p className="text-[11px] leading-5 text-[#183561]">{exportNotice}</p><button onClick={() => setExportNotice("")} className="text-muted" aria-label="Dismiss notification"><X size={14}/></button></div>}
+
+      {changePasswordOpen && (
+        <Modal title="Change password" description={`Update the password for ${user?.email || "your account"}.`} onClose={() => setChangePasswordOpen(false)}>
+          <form onSubmit={handleChangePassword} className="space-y-4">
+            {pwError && <div role="alert" className="rounded-lg border border-[#d84a4a]/30 bg-[#fbe9e9] px-3 py-2 text-[12px] text-[#b33232]">{pwError}</div>}
+            {pwSuccess && <div role="status" className="rounded-lg bg-[#ebfcc4] px-3 py-2 text-[12px] font-medium text-[#183561]">{pwSuccess}</div>}
+            <Field label="Current password"><input autoFocus required type="password" className={inputClass} value={pwCurrent} onChange={e => setPwCurrent(e.target.value)}/></Field>
+            <Field label="New password" hint="At least 10 characters."><input required minLength={10} type="password" className={inputClass} value={pwNext} onChange={e => setPwNext(e.target.value)}/></Field>
+            <Field label="Confirm new password"><input required minLength={10} type="password" className={inputClass} value={pwConfirm} onChange={e => setPwConfirm(e.target.value)}/></Field>
+            <div className="flex justify-end gap-2 border-t border-line pt-4">
+              <ActionButton variant="secondary" onClick={() => setChangePasswordOpen(false)}>Cancel</ActionButton>
+              <button disabled={pwBusy} className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3] disabled:opacity-50">{pwBusy ? "Saving…" : "Update password"}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {createOpportunityOpen && (
+        <Modal title="New opportunity" description="Start a customer request in your pipeline." onClose={() => setCreateOpportunityOpen(false)}>
+          <form onSubmit={saveOpportunity} className="space-y-4">
+            <Field label="Opportunity name"><input autoFocus required className={inputClass} placeholder="e.g. Branch network upgrade" value={opportunityDraft.title} onChange={e => setOpportunityDraft({ ...opportunityDraft, title: e.target.value })}/></Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Customer"><input list="crm-customers-list" className={inputClass} placeholder="Select or type company name" value={opportunityDraft.company} onChange={e => { const match = findCustomerRecord(e.target.value); setOpportunityDraft({ ...opportunityDraft, company: e.target.value, contact: match?.contacts[0]?.name || opportunityDraft.contact }); }}/></Field>
+              <Field label="Primary contact"><input list="crm-contacts-list" className={inputClass} placeholder="Select or type contact name" value={opportunityDraft.contact} onChange={e => setOpportunityDraft({ ...opportunityDraft, contact: e.target.value })}/></Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-[1fr_120px]">
+              <Field label="Estimated amount"><input type="number" min="0" className={inputClass} placeholder="0" value={opportunityDraft.amount} onChange={e => setOpportunityDraft({ ...opportunityDraft, amount: e.target.value })}/></Field>
+              <Field label="Currency"><select className={selectClass} value={opportunityDraft.currency} onChange={e => setOpportunityDraft({ ...opportunityDraft, currency: e.target.value as CurrencyCode })}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line pt-4">
+              <ActionButton variant="secondary" onClick={() => setCreateOpportunityOpen(false)}>Cancel</ActionButton>
+              <button className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3]">Create opportunity</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {createQuoteOpen && (
+        <Modal title="Create quotation" description="Link the quote to an opportunity, SharePoint customer, and contact." onClose={() => setCreateQuoteOpen(false)} wide>
+          <form onSubmit={saveQuotation} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="From opportunity">
+                <select className={selectClass} value={quoteDraft.opportunityId} onChange={e => {
+                  const opportunity = state.opportunities.find(item => item.id === e.target.value);
+                  const customerName = opportunity?.company || quoteDraft.customer;
+                  const record = findCustomerRecord(customerName);
+                  const primaryContact = record?.contacts.find(c => c.name.toLowerCase() === (opportunity?.contact || "").toLowerCase()) ?? record?.contacts[0];
+                  const addr = customerAddressDefault(customerName);
+                  setQuoteDraft(current => ({
+                    ...current,
+                    opportunityId: e.target.value,
+                    customer: customerName,
+                    contact: opportunity?.contact || primaryContact?.name || current.contact,
+                    contactEmail: opportunity?.contactEmail || primaryContact?.email || current.contactEmail,
+                    contactPhone: primaryContact?.phone || current.contactPhone,
+                    billTo: addr || customerName || current.billTo,
+                    shipTo: addr || customerName || current.shipTo,
+                  }));
+                }}>
+                  <option value="">Create without linking</option>
+                  {state.opportunities.map(item => <option value={item.id} key={item.id}>{item.title} · {item.company || "No customer"}</option>)}
+                </select>
+              </Field>
+              <Field label="Customer / company">
+                <input required list="crm-customers-list" className={inputClass} placeholder="Select SharePoint customer or type name" value={quoteDraft.customer} onChange={e => {
+                  const name = e.target.value;
+                  const record = findCustomerRecord(name);
+                  const primary = record?.contacts[0];
+                  const addr = customerAddressDefault(name);
+                  setQuoteDraft(current => ({
+                    ...current,
+                    customer: name,
+                    contact: primary?.name ?? current.contact,
+                    contactEmail: primary?.email ?? current.contactEmail,
+                    contactPhone: primary?.phone ?? current.contactPhone,
+                    billTo: addr || (record ? name : current.billTo),
+                    shipTo: addr || (record ? name : current.shipTo),
+                  }));
+                }}/>
+              </Field>
+              <Field label="Contact">
+                <input list="crm-contacts-list" className={inputClass} placeholder="Contact name" value={quoteDraft.contact} onChange={e => {
+                  const contactName = e.target.value;
+                  const customer = findCustomerRecord(quoteDraft.customer);
+                  const match = customer?.contacts.find(c => c.name.toLowerCase() === contactName.trim().toLowerCase());
+                  setQuoteDraft(current => ({ ...current, contact: contactName, contactEmail: match?.email ?? current.contactEmail, contactPhone: match?.phone ?? current.contactPhone }));
+                }}/>
+              </Field>
+              <Field label="Contact email">
+                <input type="email" className={inputClass} placeholder="contact@company.com" value={quoteDraft.contactEmail} onChange={e => setQuoteDraft({ ...quoteDraft, contactEmail: e.target.value })}/>
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Bill to"><textarea className={textAreaClass} value={quoteDraft.billTo} onChange={e => setQuoteDraft({ ...quoteDraft, billTo: e.target.value })}/></Field>
+              <Field label="Ship to"><textarea className={textAreaClass} value={quoteDraft.shipTo} onChange={e => setQuoteDraft({ ...quoteDraft, shipTo: e.target.value })}/></Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-5">
+              <Field label="Currency"><select className={selectClass} value={quoteDraft.currency} onChange={e => setQuoteDraft({ ...quoteDraft, currency: e.target.value as CurrencyCode, fxRate: e.target.value === "USD" ? "1" : quoteDraft.fxRate })}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field>
+              <Field label="Exchange rate · 1 USD"><input type="number" min="0.000001" step="any" className={inputClass} value={quoteDraft.fxRate} onChange={e => setQuoteDraft({ ...quoteDraft, fxRate: e.target.value })}/></Field>
+              <Field label="USD to IQD PDF rate · 1 USD"><input type="number" min="0.000001" step="any" className={inputClass} value={quoteDraft.usdToIqdRate} onChange={e => setQuoteDraft({ ...quoteDraft, usdToIqdRate: e.target.value })}/><span className="mt-1 block text-[9px] text-muted">Used only when exporting this quote as IQD.</span></Field>
+              <Field label="Tax %"><input type="number" min="0" step="0.01" className={inputClass} value={quoteDraft.taxPercent} onChange={e => setQuoteDraft({ ...quoteDraft, taxPercent: e.target.value })}/></Field>
+              <Field label="Valid until"><input type="date" className={inputClass} value={quoteDraft.validUntil} onChange={e => setQuoteDraft({ ...quoteDraft, validUntil: e.target.value })}/></Field>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-line pt-4">
+              <ActionButton variant="secondary" onClick={() => setCreateQuoteOpen(false)}>Cancel</ActionButton>
+              <button className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3]">Create draft</button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
       {catalogOpen && selectedQuote && <CatalogPicker products={state.products} onClose={() => setCatalogOpen(false)} onAdd={products => addCatalogItems(selectedQuote, products)}/>}
-      {timelineOpen && selectedQuote && <Modal title="Log activity" description={`Add to ${selectedQuote.number}'s timeline.`} onClose={() => setTimelineOpen(false)}><form onSubmit={event => addTimelineEntry(event, selectedQuote)} className="space-y-4"><Field label="Activity type"><select className={selectClass} value={activityDraft.kind} onChange={e => setActivityDraft({ ...activityDraft, kind: e.target.value as ActivityKind })}><option value="note">Note</option><option value="email">Email</option><option value="phone">Phone call</option><option value="message">Message</option></select></Field><Field label="Title"><input className={inputClass} required value={activityDraft.title} onChange={e => setActivityDraft({ ...activityDraft, title: e.target.value })} placeholder="What happened?"/></Field><Field label="Details"><textarea className={textAreaClass} value={activityDraft.body} onChange={e => setActivityDraft({ ...activityDraft, body: e.target.value })} placeholder="Add context for your team…"/></Field><div className="flex justify-end"><button className="h-9 rounded-lg bg-[#315e53] px-4 text-[12px] font-medium text-white">Add to timeline</button></div></form></Modal>}
-      {productOpen && <Modal title="Add write-in product" description="Add an internal catalogue item that is not synced from QuickBooks." onClose={() => setProductOpen(false)}><form onSubmit={event => { event.preventDefault(); const product: Product = { id: newId(), sku: productDraft.sku, name: productDraft.name, category: productDraft.category, description: productDraft.description || productDraft.name, unitCost: Number(productDraft.unitCost) || 0, currency: "USD", source: "write_in", selected: true }; updateState(current => ({ ...current, products: [product, ...current.products] })); setProductDraft({ sku: "", name: "", category: "Services", description: "", unitCost: "0" }); setProductOpen(false); }} className="space-y-4"><div className="grid grid-cols-2 gap-3"><Field label="Product name"><input required className={inputClass} value={productDraft.name} onChange={e => setProductDraft({ ...productDraft, name: e.target.value })}/></Field><Field label="SKU"><input className={inputClass} value={productDraft.sku} onChange={e => setProductDraft({ ...productDraft, sku: e.target.value })}/></Field></div><div className="grid grid-cols-2 gap-3"><Field label="Category"><input className={inputClass} value={productDraft.category} onChange={e => setProductDraft({ ...productDraft, category: e.target.value })}/></Field><Field label="Unit cost · USD"><input type="number" min="0" step="0.01" className={inputClass} value={productDraft.unitCost} onChange={e => setProductDraft({ ...productDraft, unitCost: e.target.value })}/></Field></div><Field label="Description"><textarea className={textAreaClass} value={productDraft.description} onChange={e => setProductDraft({ ...productDraft, description: e.target.value })}/></Field><div className="flex justify-end"><button className="h-9 rounded-lg bg-[#315e53] px-4 text-[12px] font-medium text-white">Add product</button></div></form></Modal>}
+      {timelineOpen && selectedQuote && <Modal title="Log activity" description={`Add to ${selectedQuote.number}'s timeline.`} onClose={() => setTimelineOpen(false)}><form onSubmit={event => addTimelineEntry(event, selectedQuote)} className="space-y-4"><Field label="Activity type"><select className={selectClass} value={activityDraft.kind} onChange={e => setActivityDraft({ ...activityDraft, kind: e.target.value as ActivityKind })}><option value="note">Note</option><option value="email">Email</option><option value="phone">Phone call</option><option value="message">Message</option></select></Field><Field label="Title"><input className={inputClass} required value={activityDraft.title} onChange={e => setActivityDraft({ ...activityDraft, title: e.target.value })} placeholder="What happened?"/></Field><Field label="Details"><textarea className={textAreaClass} value={activityDraft.body} onChange={e => setActivityDraft({ ...activityDraft, body: e.target.value })} placeholder="Add context for your team…"/></Field><Field label="Link (optional)"><input type="url" className={inputClass} value={activityDraft.url} onChange={e => setActivityDraft({ ...activityDraft, url: e.target.value })} placeholder="https://…"/></Field><div className="flex justify-end"><button className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3]">Add to timeline</button></div></form></Modal>}
+      {productOpen && <Modal title="Add write-in product" description="Add an internal catalogue item that is not synced from QuickBooks." onClose={() => setProductOpen(false)}><form onSubmit={event => { event.preventDefault(); const product: Product = { id: newId(), sku: productDraft.sku, name: productDraft.name, category: productDraft.category, description: productDraft.description || productDraft.name, unitCost: Number(productDraft.unitCost) || 0, currency: "USD", source: "write_in", selected: true }; updateState(current => ({ ...current, products: [product, ...current.products] })); setProductDraft({ sku: "", name: "", category: "Services", description: "", unitCost: "0" }); setProductOpen(false); }} className="space-y-4"><div className="grid grid-cols-2 gap-3"><Field label="Product name"><input required className={inputClass} value={productDraft.name} onChange={e => setProductDraft({ ...productDraft, name: e.target.value })}/></Field><Field label="SKU"><input className={inputClass} value={productDraft.sku} onChange={e => setProductDraft({ ...productDraft, sku: e.target.value })}/></Field></div><div className="grid grid-cols-2 gap-3"><Field label="Category"><input className={inputClass} value={productDraft.category} onChange={e => setProductDraft({ ...productDraft, category: e.target.value })}/></Field><Field label="Unit cost · USD"><input type="number" min="0" step="0.01" className={inputClass} value={productDraft.unitCost} onChange={e => setProductDraft({ ...productDraft, unitCost: e.target.value })}/></Field></div><Field label="Description"><textarea className={textAreaClass} value={productDraft.description} onChange={e => setProductDraft({ ...productDraft, description: e.target.value })}/></Field><div className="flex justify-end"><button className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3]">Add product</button></div></form></Modal>}
     </div>
   );
 }
 
-function OverviewView({ state, openNewQuote, newOpportunity, navigate, canWrite }: { state: WorkspaceState; openNewQuote: () => void; newOpportunity: () => void; navigate: (section: Section) => void; canWrite: boolean }) {
+function OverviewView({ state, openNewQuote, newOpportunity, navigate, canWrite, canAdmin, onPowerBiEmbedUrlChange }: { state: WorkspaceState; openNewQuote: () => void; newOpportunity: () => void; navigate: (section: Section) => void; canWrite: boolean; canAdmin: boolean; onPowerBiEmbedUrlChange: (url: string) => void }) {
+  const savedPowerBiUrl = normalizePowerBiEmbedUrl(state.settings.powerBiEmbedUrl || "") || "";
+  const [powerBiDraft, setPowerBiDraft] = useState(savedPowerBiUrl);
+  const [powerBiMessage, setPowerBiMessage] = useState("");
+  useEffect(() => { setPowerBiDraft(savedPowerBiUrl); }, [savedPowerBiUrl]);
+  const savePowerBiEmbed = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const entered = powerBiDraft.trim();
+    if (!entered) {
+      onPowerBiEmbedUrlChange("");
+      setPowerBiMessage("Power BI embed removed. Workspace changes save automatically.");
+      return;
+    }
+    const validated = normalizePowerBiEmbedUrl(entered);
+    if (!validated) {
+      setPowerBiMessage("Use the HTTPS link from Power BI’s “Embed report → Website or portal” dialog. Public “Publish to web” links aren’t accepted.");
+      return;
+    }
+    onPowerBiEmbedUrlChange(validated);
+    setPowerBiDraft(validated);
+    setPowerBiMessage("Secure Power BI report saved. Workspace changes save automatically.");
+  };
   const openOpps = state.opportunities.filter(item => !["Won", "Lost"].includes(item.stage));
   const pipelineValue = openOpps.reduce((total, item) => total + item.amount, 0);
   const quoteValue = state.quotations.reduce((total, quote) => total + calculateQuoteTotals(quote).total / Math.max(0.000001, quote.fxRate), 0);
   const waiting = state.quotations.filter(quote => quote.status === "Sent").length;
   return <>
-    <SectionHeader eyebrow="WORKSPACE OVERVIEW" title="Good morning" description="Your active opportunities and quotes, in one place." actions={<div className="flex gap-2"><ActionButton variant="secondary" icon={Plus} disabled={!canWrite} onClick={newOpportunity}>New opportunity</ActionButton><ActionButton icon={FileText} disabled={!canWrite} onClick={openNewQuote}>Create quotation</ActionButton></div>}/>
-    <div className="mb-6 flex items-center gap-3 rounded-xl border border-[#dfeae3] bg-[#f3f8f5] px-4 py-3.5"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#54816c]"><Sparkles size={15}/></div><div className="min-w-0 flex-1"><p className="text-[12px] font-medium text-[#3a5949]">Make your next customer response faster</p><p className="mt-0.5 text-[11px] text-[#718477]">Start with a product, link the opportunity, then export a polished quote.</p></div><button className="text-[11px] font-medium text-[#315e53]" onClick={() => navigate("quotations")}>Open quote desk <ArrowRight size={12} className="ml-1 inline"/></button></div>
+    <SectionHeader eyebrow="WORKSPACE OVERVIEW" title="Welcome back" description="High Tech Group opportunities, quotations, and customer accounts in one place." actions={<div className="flex gap-2"><ActionButton variant="secondary" icon={Plus} disabled={!canWrite} onClick={newOpportunity}>New opportunity</ActionButton><ActionButton icon={FileText} disabled={!canWrite} onClick={openNewQuote}>Create quotation</ActionButton></div>}/>
+    <div className="htg-navy-gradient mb-6 flex flex-wrap items-center gap-4 rounded-xl px-5 py-4 text-white shadow-sm">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 text-[#71f05f]"><Sparkles size={16}/></div>
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-semibold">High Tech Group Quote &amp; Logistics Desk</p>
+        <p className="mt-0.5 text-[11px] text-white/80">Generate commercial quotations, technical proposals, purchase orders, and delivery notes with unified branding.</p>
+      </div>
+      <button className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#71f05f] px-3.5 text-[11px] font-semibold text-[#183561] transition hover:bg-[#ebfcc4]" onClick={() => navigate("quotations")}>Open quote desk <ArrowRight size={12}/></button>
+    </div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Metric label="Open opportunities" value={openOpps.length.toString()} detail="Across your active pipeline" icon={Activity}/>
-      <Metric label="Pipeline value" value={money(pipelineValue)} detail="Open opportunity estimates" icon={CircleDollarSign}/>
-      <Metric label="Quotation value" value={money(quoteValue)} detail={`${state.quotations.length} quotes created`} icon={Calculator}/>
-      <Metric label="Awaiting response" value={waiting.toString()} detail="Sent quotations" icon={Send}/>
+      <Metric label="Open opportunities" value={openOpps.length.toString()} detail="Active sales pipeline" icon={Activity} accent="blue"/>
+      <Metric label="Pipeline value" value={money(pipelineValue)} detail="Open opportunity estimates" icon={CircleDollarSign} accent="navy"/>
+      <Metric label="Quotation value" value={money(quoteValue)} detail={`${state.quotations.length} quotations created`} icon={Calculator} accent="violet"/>
+      <Metric label="SharePoint accounts" value={state.customers.length.toString()} detail={`${waiting} quotations awaiting response`} icon={Building2} accent="green"/>
     </div>
+    <Card className="mt-5 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><Globe2 size={16}/></div><div><h2 className="text-[13px] font-semibold text-[#183561]">Power BI dashboard</h2><p className="mt-0.5 text-[10px] text-muted">Live charts from your secured Power BI report</p></div></div>
+        {savedPowerBiUrl && <a href={savedPowerBiUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0f4ba3] hover:underline"><Link2 size={13}/>Open report</a>}
+      </div>
+      {savedPowerBiUrl ? <iframe title="Embedded Power BI report" src={savedPowerBiUrl} allowFullScreen loading="lazy" className="h-[68vh] min-h-[500px] w-full border-0 bg-white"/> : <div className="flex min-h-36 flex-col items-center justify-center px-6 py-8 text-center"><p className="text-[12px] font-semibold text-[#183561]">No Power BI report connected yet</p><p className="mt-1 max-w-lg text-[11px] leading-5 text-muted">{canAdmin ? "An admin can add a secure Power BI embed link below. Your charts will then appear here." : "Ask a workspace admin to connect the team’s secure Power BI report here."}</p></div>}
+      {canAdmin && <details open={!savedPowerBiUrl} className="border-t border-line bg-[#fafafa] px-5 py-4">
+        <summary className="cursor-pointer text-[11px] font-medium text-[#183561]">{savedPowerBiUrl ? "Change Power BI report" : "Connect a Power BI report"}</summary>
+        <form onSubmit={savePowerBiEmbed} className="mt-3 space-y-3">
+          <Field label="Secure Power BI embed URL" hint="In Power BI, choose File → Embed report → Website or portal and copy the embed link (not the full iframe code). Viewers still need permission and licensing in Power BI.">
+            <input type="url" className={inputClass} value={powerBiDraft} onChange={event => setPowerBiDraft(event.target.value)} placeholder="https://app.powerbi.com/reportEmbed?reportId=…" autoComplete="off" spellCheck={false}/>
+          </Field>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p role="status" className="text-[10px] text-muted">{powerBiMessage || "Only HTTPS secure Power BI reportEmbed links are accepted. Public Publish to web links are rejected."}</p>
+            <div className="flex gap-2"><button type="submit" className="h-8 rounded-lg bg-[#183561] px-3 text-[11px] font-medium text-white hover:bg-[#0f4ba3]">Save report</button>{savedPowerBiUrl && <button type="button" onClick={() => { onPowerBiEmbedUrlChange(""); setPowerBiDraft(""); setPowerBiMessage("Power BI embed removed. Workspace changes save automatically."); }} className="h-8 rounded-lg border border-line bg-white px-3 text-[11px] font-medium text-[#4b5563]">Remove</button>}</div>
+          </div>
+          <a href="https://learn.microsoft.com/en-us/power-bi/collaborate-share/service-embed-secure" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[10px] text-[#0f4ba3] hover:underline">Microsoft secure embed guide <ArrowRight size={11}/></a>
+        </form>
+      </details>}
+    </Card>
     <div className="mt-5 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
-      <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold">Recent opportunities</h2><p className="mt-0.5 text-[10px] text-muted">Keep next actions moving</p></div><button onClick={() => navigate("opportunities")} className="text-[11px] font-medium text-[#315e53]">View all <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-[#f0f1f2]">{state.opportunities.slice(0, 4).map(item => <div key={item.id} className="flex items-center gap-3 px-5 py-3.5"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f1f4f2] text-[#698477]"><Building2 size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{item.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{item.company || "No customer"} · {item.contact || "No contact"}</p></div><StatusPill tone={item.stage === "Negotiation" ? "amber" : item.stage === "Proposal" ? "blue" : "gray"}>{item.stage}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(item.amount, item.currency)}</span></div>)}</div></Card>
-      <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold">Latest quotations</h2><p className="mt-0.5 text-[10px] text-muted">Documents in progress</p></div><button onClick={() => navigate("quotations")} className="text-[11px] font-medium text-[#315e53]">All quotes <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-[#f0f1f2]">{state.quotations.slice(0, 4).map(quote => <button key={quote.id} onClick={() => navigate("quotations")} className="flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-[#fafbfa]"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f4f1e9] text-[#8d7750]"><FileText size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{quote.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{quote.number} · {quote.customer}</p></div><StatusPill tone={quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : "gray"}>{quote.status}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(calculateQuoteTotals(quote).total, quote.currency)}</span></button>)}</div></Card>
+      <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold text-[#183561]">Recent opportunities</h2><p className="mt-0.5 text-[10px] text-muted">Keep next actions moving</p></div><button onClick={() => navigate("opportunities")} className="text-[11px] font-medium text-[#0f4ba3] hover:underline">View all <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-line">{state.opportunities.slice(0, 4).map(item => <div key={item.id} className="flex items-center gap-3 px-5 py-3.5"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#eef2f8] text-[#0f4ba3]"><Building2 size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{item.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{item.company || "No customer"} · {item.contact || "No contact"}</p></div><StatusPill tone={item.stage === "Negotiation" ? "amber" : item.stage === "Proposal" ? "blue" : item.stage === "Won" ? "green" : "gray"}>{item.stage}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(item.amount, item.currency)}</span></div>)}{state.opportunities.length === 0 && <p className="px-5 py-10 text-center text-[11px] text-muted">No opportunities yet. Create one or flag an email in Outlook.</p>}</div></Card>
+      <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold text-[#183561]">Latest quotations</h2><p className="mt-0.5 text-[10px] text-muted">Documents in progress</p></div><button onClick={() => navigate("quotations")} className="text-[11px] font-medium text-[#0f4ba3] hover:underline">All quotes <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-line">{state.quotations.slice(0, 4).map(quote => <button key={quote.id} onClick={() => navigate("quotations")} className="flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-[#fafafa]"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f1edfd] text-[#8a6ce8]"><FileText size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{quote.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{quote.number} · {quote.customer}</p></div><StatusPill tone={quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : "gray"}>{quote.status}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(calculateQuoteTotals(quote).total, quote.currency)}</span></button>)}{state.quotations.length === 0 && <p className="px-5 py-10 text-center text-[11px] text-muted">No quotations created yet.</p>}</div></Card>
     </div>
-    <div className="mt-5 grid gap-4 md:grid-cols-3"><QuickStart icon={Package} title="Curate your product list" body="Choose which catalogue products appear when building a quote." onClick={() => navigate("products")}/><QuickStart icon={Zap} title="Connect your tools" body="Configure a Power Automate flow for Outlook opportunity capture." onClick={() => navigate("integrations")}/><QuickStart icon={Users} title="Invite the team" body="Add teammate emails and choose editor or viewer access." onClick={() => navigate("settings")}/></div>
+    <div className="mt-5 grid gap-4 md:grid-cols-3"><QuickStart icon={Users} title="SharePoint directory" body="View synchronized customers and contacts or trigger a fresh sync." onClick={() => navigate("contacts")}/><QuickStart icon={Zap} title="Power Automate flows" body="Configure Outlook opportunity capture and SharePoint sync webhooks." onClick={() => navigate("integrations")}/><QuickStart icon={Settings2} title="Customize PDF documents" body="Design quotation and delivery-note layouts, terms tables, and supplier info." onClick={() => navigate("settings")}/></div>
   </>;
 }
-function Metric({ label, value, detail, icon: Icon }: { label: string; value: string; detail: string; icon: typeof Activity }) {
-  return <Card className="px-4 py-4"><div className="flex items-center justify-between"><p className="text-[11px] font-medium text-[#68747d]">{label}</p><Icon size={15} className="text-[#789184]"/></div><p className="mt-3 text-[23px] font-semibold tracking-[-.04em] tabular-nums">{value}</p><p className="mt-1 text-[10px] text-muted">{detail}</p></Card>;
+function Metric({ label, value, detail, icon: Icon, accent = "navy" }: { label: string; value: string; detail: string; icon: typeof Activity; accent?: "navy" | "blue" | "violet" | "green" }) {
+  const accentColors = { navy: "text-[#183561] bg-[#eef2f8]", blue: "text-[#0f4ba3] bg-[#e8f0fe]", violet: "text-[#8a6ce8] bg-[#f1edfd]", green: "text-[#183561] bg-[#ebfcc4]" };
+  return <Card className="px-4 py-4"><div className="flex items-center justify-between"><p className="text-[11px] font-medium text-[#5f6873]">{label}</p><span className={`flex h-7 w-7 items-center justify-center rounded-lg ${accentColors[accent]}`}><Icon size={14}/></span></div><p className="mt-3 text-[23px] font-semibold tracking-[-.04em] tabular-nums text-[#183561]">{value}</p><p className="mt-1 text-[10px] text-muted">{detail}</p></Card>;
 }
 function QuickStart({ icon: Icon, title, body, onClick }: { icon: typeof Activity; title: string; body: string; onClick: () => void }) {
-  return <button onClick={onClick} className="rounded-xl border border-line bg-white p-4 text-left transition hover:border-[#c9d9d0] hover:shadow-sm"><div className="flex items-center justify-between"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f1f5f2] text-[#648071]"><Icon size={15}/></div><ArrowRight size={14} className="text-[#9da6a8]"/></div><h3 className="mt-3 text-[12px] font-semibold">{title}</h3><p className="mt-1 text-[10px] leading-4 text-muted">{body}</p></button>;
+  return <button onClick={onClick} className="rounded-xl border border-line bg-white p-4 text-left transition hover:border-[#0f4ba3]/40 hover:shadow-sm"><div className="flex items-center justify-between"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><Icon size={15}/></div><ArrowRight size={14} className="text-muted"/></div><h3 className="mt-3 text-[12px] font-semibold text-[#183561]">{title}</h3><p className="mt-1 text-[10px] leading-4 text-muted">{body}</p></button>;
 }
 
-function OpportunitiesView({ state, search, canWrite, onCreate, onStageChange, onQuote }: { state: WorkspaceState; search: string; canWrite: boolean; onCreate: () => void; onStageChange: (id: string, stage: Opportunity["stage"]) => void; onQuote: (opportunity: Opportunity) => void }) {
+function OpportunitiesView({ state, search, canWrite, onCreate, onStageChange, onOpenOpportunity, onCreateQuote, onOpenQuote }: { state: WorkspaceState; search: string; canWrite: boolean; onCreate: () => void; onStageChange: (id: string, stage: Opportunity["stage"]) => void; onOpenOpportunity: (opportunity: Opportunity) => void; onCreateQuote: (opportunity: Opportunity) => void; onOpenQuote: (quote: Quotation) => void }) {
   const [stageFilter, setStageFilter] = useState("All stages");
   const stages: Opportunity["stage"][] = ["New", "Qualified", "Proposal", "Negotiation", "Won", "Lost"];
   const rows = state.opportunities.filter(item => (stageFilter === "All stages" || item.stage === stageFilter) && `${item.title} ${item.company} ${item.contact}`.toLowerCase().includes(search.toLowerCase()));
   return <><SectionHeader eyebrow="SALES PIPELINE" title="Opportunities" description="Track customer requests from first conversation to decision." actions={<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>New opportunity</ActionButton>}/>
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2 text-[11px] text-muted"><ListFilter size={14}/>{rows.length} opportunities <span className="text-[#c2c8cc]">·</span>{money(rows.reduce((sum, item) => sum + item.amount, 0))} total estimate</div><div className="flex items-center gap-2"><Filter size={13} className="text-muted"/><select className="h-8 rounded-lg border border-line bg-white px-2.5 text-[11px]" value={stageFilter} onChange={e => setStageFilter(e.target.value)}><option>All stages</option>{stages.map(stage => <option key={stage}>{stage}</option>)}</select></div></div>
-    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[880px] border-collapse text-left"><thead><tr className="h-10 border-b border-line bg-[#fafbfa] text-[10px] font-medium text-muted"><th className="px-5">Opportunity</th><th className="px-3">Customer / contact</th><th className="px-3">Stage</th><th className="px-3 text-right">Est. amount</th><th className="px-3">Owner</th><th className="px-3">Source</th><th className="px-4">Updated</th><th className="px-4"/></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{rows.map(item => <tr key={item.id} className="h-[58px] hover:bg-[#fbfcfb]"><td className="px-5"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#f1f4f2] text-[#71887c]"><Building2 size={13}/></span><div className="max-w-[250px]"><p className="truncate text-[11px] font-medium">{item.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">Opportunity</p></div></div></td><td className="px-3"><p className="text-[11px]">{item.company || "—"}</p><p className="mt-0.5 text-[10px] text-muted">{item.contact || "No contact"}</p></td><td className="px-3"><select disabled={!canWrite} className="h-7 max-w-[128px] rounded-md border border-line bg-white px-2 text-[10px]" value={item.stage} onChange={e => onStageChange(item.id, e.target.value as Opportunity["stage"])}>{stages.map(stage => <option key={stage}>{stage}</option>)}</select></td><td className="px-3 text-right font-mono text-[11px] tabular-nums">{money(item.amount, item.currency)}</td><td className="px-3 text-[10px] text-[#65717b]">{item.owner}</td><td className="px-3">{item.source === "outlook" ? <StatusPill tone="blue"><Mail size={10} className="mr-1"/>Outlook</StatusPill> : <StatusPill>Manual</StatusPill>}</td><td className="px-4 text-[10px] text-muted">{relativeTime(item.updatedAt)}</td><td className="px-4"><button disabled={!canWrite} onClick={() => onQuote(item)} className="whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-[10px] font-medium text-[#315e53] hover:bg-[#f3f8f5] disabled:opacity-40">Create quote</button></td></tr>)}{rows.length === 0 && <tr><td colSpan={8} className="py-14 text-center text-[12px] text-muted">No opportunities match this filter.</td></tr>}</tbody></table></div></Card>
-    <div className="mt-3 flex items-center gap-2 rounded-lg border border-dashed border-[#d8dedb] px-4 py-3 text-[10px] text-muted"><Mail size={13}/><span>Outlook opportunities can arrive automatically through your Power Automate flow.</span></div>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2 text-[11px] text-muted"><ListFilter size={14}/>{rows.length} opportunities <span className="text-[#c9cacc]">·</span>{money(rows.reduce((sum, item) => sum + item.amount, 0))} total estimate</div><div className="flex items-center gap-2"><Filter size={13} className="text-muted"/><select className="h-8 rounded-lg border border-line bg-white px-2.5 text-[11px]" value={stageFilter} onChange={e => setStageFilter(e.target.value)}><option>All stages</option>{stages.map(stage => <option key={stage}>{stage}</option>)}</select></div></div>
+    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[920px] border-collapse text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[10px] font-semibold text-[#5f6873]"><th className="px-5">Opportunity</th><th className="px-3">Customer / contact</th><th className="px-3">Stage</th><th className="px-3 text-right">Est. amount</th><th className="px-3">Owner</th><th className="px-3">Source</th><th className="px-4">Updated</th><th className="px-4">Quotation</th></tr></thead><tbody className="divide-y divide-line">{rows.map(item => {
+      const relatedQuotes = state.quotations.filter(quote => quote.opportunityId === item.id).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      const latestQuote = relatedQuotes[0];
+      return <tr key={item.id} className="h-[58px] hover:bg-[#fafafa]"><td className="px-5"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#eef2f8] text-[#0f4ba3]"><Building2 size={13}/></span><div className="max-w-[250px]"><button onClick={() => onOpenOpportunity(item)} className="block truncate text-left text-[11px] font-semibold text-[#183561] hover:underline">{item.title}</button><p className="mt-0.5 truncate text-[10px] text-muted">Open opportunity</p></div></div></td><td className="px-3"><p className="text-[11px]">{item.company || "—"}</p><p className="mt-0.5 text-[10px] text-muted">{item.contact || "No contact"}</p></td><td className="px-3"><select disabled={!canWrite} className="h-7 max-w-[128px] rounded-md border border-line bg-white px-2 text-[10px]" value={item.stage} onChange={e => onStageChange(item.id, e.target.value as Opportunity["stage"])}>{stages.map(stage => <option key={stage}>{stage}</option>)}</select></td><td className="px-3 text-right font-mono text-[11px] tabular-nums">{money(item.amount, item.currency)}</td><td className="px-3 text-[10px] text-[#5f6873]">{item.owner}</td><td className="px-3">{item.source === "outlook" ? <StatusPill tone="blue"><Mail size={10} className="mr-1"/>Outlook</StatusPill> : <StatusPill>Manual</StatusPill>}</td><td className="px-4 text-[10px] text-muted">{relativeTime(item.updatedAt)}</td><td className="px-4">{latestQuote ? <div className="flex items-center gap-1.5"><button onClick={() => onOpenQuote(latestQuote)} className="font-mono text-[10px] font-semibold text-[#0f4ba3] hover:underline">{latestQuote.number}</button>{relatedQuotes.length > 1 && <button onClick={() => onOpenOpportunity(item)} className="text-[9px] text-muted hover:text-[#183561]">+{relatedQuotes.length - 1} more</button>}</div> : <button disabled={!canWrite} onClick={() => onCreateQuote(item)} className="whitespace-nowrap rounded-md border border-line px-2.5 py-1.5 text-[10px] font-medium text-[#183561] hover:bg-[#eef2f8] disabled:opacity-40">Create quote</button>}</td></tr>;
+    })}{rows.length === 0 && <tr><td colSpan={8} className="py-14 text-center text-[12px] text-muted">No opportunities yet.</td></tr>}</tbody></table></div></Card>
+    <div className="mt-3 flex items-center gap-2 rounded-lg border border-dashed border-[#c9cacc] px-4 py-3 text-[10px] text-muted"><Mail size={13}/><span>Outlook opportunities arrive automatically when emails are flagged in your Power Automate flow.</span></div>
+  </>;
+}
+
+function OpportunityDetailView({ state, opportunity, canWrite, onBack, onCreateQuote, onOpenQuote, onStageChange, onUploadReference }: { state: WorkspaceState; opportunity: Opportunity; canWrite: boolean; onBack: () => void; onCreateQuote: () => void; onOpenQuote: (quote: Quotation) => void; onStageChange: (stage: Opportunity["stage"]) => void; onUploadReference: (file: File) => Promise<void> }) {
+  const quotes = state.quotations.filter(quote => quote.opportunityId === opportunity.id).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const stages: Opportunity["stage"][] = ["New", "Qualified", "Proposal", "Negotiation", "Won", "Lost"];
+  return <><button onClick={onBack} className="mb-4 inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-[#183561]"><ArrowLeft size={12}/>All opportunities</button><SectionHeader eyebrow="OPPORTUNITY DETAILS" title={opportunity.title} description={`${opportunity.company || "No customer"} · ${opportunity.contact || "No contact"}`} actions={<ActionButton icon={Plus} onClick={onCreateQuote} disabled={!canWrite}>Create another quotation</ActionButton>}/>
+    <div className="grid gap-4 lg:grid-cols-[1fr_1.3fr]"><Card className="space-y-4 p-5"><h2 className="text-[12px] font-semibold text-[#183561]">Opportunity</h2><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1"><SummaryLine label="Customer" value={opportunity.company}/><SummaryLine label="Primary contact" value={opportunity.contact}/><SummaryLine label="Estimated amount" value={money(opportunity.amount, opportunity.currency)}/><SummaryLine label="Owner" value={opportunity.owner}/><SummaryLine label="Source" value={opportunity.source === "outlook" ? "Outlook · Power Automate" : "Manual"}/></div><Field label="Stage"><select disabled={!canWrite} className={selectClass} value={opportunity.stage} onChange={event => onStageChange(event.target.value as Opportunity["stage"])}>{stages.map(stage => <option key={stage}>{stage}</option>)}</select></Field></Card>
+      <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[12px] font-semibold text-[#183561]">Linked quotations</h2><p className="mt-0.5 text-[10px] text-muted">{quotes.length} quotation{quotes.length === 1 ? "" : "s"} linked to this opportunity</p></div><ActionButton variant="secondary" icon={Plus} onClick={onCreateQuote} disabled={!canWrite}>New quotation</ActionButton></div>{quotes.length ? <div className="divide-y divide-line">{quotes.map(quote => <button key={quote.id} onClick={() => onOpenQuote(quote)} className="flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-[#fafafa]"><FileText size={15} className="shrink-0 text-[#0f4ba3]"/><span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-medium">{quote.title}</span><span className="mt-0.5 block font-mono text-[9px] text-muted">{quote.number} · {quote.customer}</span></span><StatusPill tone={quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : "gray"}>{quote.status}</StatusPill><ArrowRight size={13} className="text-muted"/></button>)}</div> : <div className="px-5 py-10 text-center"><FileText size={20} className="mx-auto text-[#c9cacc]"/><p className="mt-2 text-[11px] font-medium">No quotations yet</p><p className="mt-1 text-[10px] text-muted">Create the first quote for this opportunity.</p><div className="mt-3"><ActionButton icon={Plus} onClick={onCreateQuote} disabled={!canWrite}>Create quotation</ActionButton></div></div>}</Card>
+    </div>
+    <div className="mt-4"><AttachmentReferences attachments={opportunity.attachments} canWrite={canWrite} onUpload={onUploadReference}/></div>
   </>;
 }
 
@@ -497,48 +1273,201 @@ function QuotationsView({ state, canWrite, onCreate, onOpen }: { state: Workspac
   const [statusFilter, setStatusFilter] = useState("All statuses");
   const statuses: Quotation["status"][] = ["Draft", "Sent", "Accepted", "Expired"];
   const rows = state.quotations.filter(quote => statusFilter === "All statuses" || quote.status === statusFilter);
-  return <><SectionHeader eyebrow="CUSTOMER DOCUMENTS" title="Quotations" description="Prepare, review, and send customer-ready pricing." actions={<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>Create quotation</ActionButton>}/>
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex gap-2">{["All statuses", ...statuses].map(status => <button key={status} onClick={() => setStatusFilter(status)} className={classNames("rounded-full px-3 py-1.5 text-[10px] transition", status === statusFilter ? "bg-[#315e53] text-white" : "bg-white text-[#69757c] hover:bg-[#f0f3f1]")}>{status}</button>)}</div><span className="text-[10px] text-muted">{rows.length} quotations</span></div>
-    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left"><thead><tr className="h-10 border-b border-line bg-[#fafbfa] text-[10px] font-medium text-muted"><th className="px-5">Quotation</th><th className="px-3">Customer</th><th className="px-3">Contact</th><th className="px-3">Status</th><th className="px-3 text-right">Total</th><th className="px-3">Valid until</th><th className="px-4"/></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{rows.map(quote => { const tone = quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : quote.status === "Expired" ? "red" : "gray"; return <tr key={quote.id} className="h-[61px] hover:bg-[#fbfcfb]"><td className="px-5"><button className="flex items-center gap-2 text-left" onClick={() => onOpen(quote)}><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f3f5f3] text-[#6c8477]"><FileText size={15}/></span><span><span className="block text-[11px] font-medium text-ink">{quote.title}</span><span className="mt-0.5 block font-mono text-[9px] text-muted">{quote.number}</span></span></button></td><td className="px-3 text-[11px]">{quote.customer}</td><td className="px-3 text-[10px] text-[#68747d]">{quote.contact}</td><td className="px-3"><StatusPill tone={tone}>{quote.status}</StatusPill></td><td className="px-3 text-right font-mono text-[11px] font-medium tabular-nums">{money(calculateQuoteTotals(quote).total, quote.currency)}</td><td className="px-3 text-[10px] text-muted">{shortDate(quote.validUntil)}</td><td className="px-4"><button onClick={() => onOpen(quote)} className="rounded-md px-2.5 py-1.5 text-[10px] text-[#315e53] hover:bg-[#f2f6f3]">Open <ArrowRight size={11} className="ml-1 inline"/></button></td></tr>; })}{rows.length === 0 && <tr><td colSpan={7} className="py-16 text-center text-[12px] text-muted">No quotations here yet.</td></tr>}</tbody></table></div></Card>
-    <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#e3eae5] bg-[#f4f8f5] p-4"><FileSpreadsheet size={16} className="mt-0.5 text-[#6f8b7a]"/><div><p className="text-[11px] font-medium text-[#405c4d]">Ready for customer review</p><p className="mt-1 text-[10px] leading-4 text-[#77867d]">Open any quotation to edit line items, log customer activity, or download a branded XLSX/PDF.</p></div></div>
+  return <><SectionHeader eyebrow="CUSTOMER DOCUMENTS" title="Quotations" description="Prepare, review, and send customer-ready pricing, purchase orders, and delivery notes." actions={<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>Create quotation</ActionButton>}/>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex gap-2">{["All statuses", ...statuses].map(status => <button key={status} onClick={() => setStatusFilter(status)} className={classNames("rounded-full px-3 py-1.5 text-[10px] font-medium transition", status === statusFilter ? "bg-[#183561] text-white" : "border border-line bg-white text-[#4b5563] hover:bg-[#f2f2f2]")}>{status}</button>)}</div><span className="text-[10px] text-muted">{rows.length} quotations</span></div>
+    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[10px] font-semibold text-[#5f6873]"><th className="px-5">Quotation</th><th className="px-3">Customer</th><th className="px-3">Contact</th><th className="px-3">Status</th><th className="px-3 text-right">Total</th><th className="px-3">Valid until</th><th className="px-4"/></tr></thead><tbody className="divide-y divide-line">{rows.map(quote => { const tone = quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : quote.status === "Expired" ? "red" : "gray"; return <tr key={quote.id} className="h-[61px] hover:bg-[#fafafa]"><td className="px-5"><button className="flex items-center gap-2 text-left" onClick={() => onOpen(quote)}><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><FileText size={15}/></span><span><span className="block text-[11px] font-semibold text-[#183561]">{quote.title}</span><span className="mt-0.5 block font-mono text-[9px] text-muted">{quote.number}</span></span></button></td><td className="px-3 text-[11px]">{quote.customer}</td><td className="px-3 text-[10px] text-[#5f6873]">{quote.contact}</td><td className="px-3"><StatusPill tone={tone}>{quote.status}</StatusPill></td><td className="px-3 text-right font-mono text-[11px] font-medium tabular-nums">{money(calculateQuoteTotals(quote).total, quote.currency)}</td><td className="px-3 text-[10px] text-muted">{shortDate(quote.validUntil)}</td><td className="px-4"><button onClick={() => onOpen(quote)} className="rounded-md px-2.5 py-1.5 text-[10px] font-medium text-[#0f4ba3] hover:bg-[#eef2f8]">Open <ArrowRight size={11} className="ml-1 inline"/></button></td></tr>; })}{rows.length === 0 && <tr><td colSpan={7} className="py-16 text-center text-[12px] text-muted">No quotations created yet.</td></tr>}</tbody></table></div></Card>
   </>;
 }
 
-function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onRemoveItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf }: { quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onRemoveItem: (id: string) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: () => void }) {
+function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onUploadReference, onRemoveItem, onReturnItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf, onExportItems, onImportItems, onPurchaseOrder, onDeliveryRequest }: { quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onUploadReference: (file: File) => Promise<void>; onRemoveItem: (id: string) => void; onReturnItem: (id: string, quantity: number) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: (format: "iqd" | "usd" | "technical") => void; onExportItems: () => void; onImportItems: (file: File) => void; onPurchaseOrder: () => void; onDeliveryRequest: () => void }) {
+  const itemImportRef = useRef<HTMLInputElement>(null);
+  const [quoteNumberDraft, setQuoteNumberDraft] = useState(quote.number);
+  const [clientReferenceDraft, setClientReferenceDraft] = useState(quote.clientReference ?? "");
+  const [quoteNumberError, setQuoteNumberError] = useState("");
+  const [clientReferenceError, setClientReferenceError] = useState("");
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [bulkSupplierName, setBulkSupplierName] = useState("");
+  const [bulkSupplierPhone, setBulkSupplierPhone] = useState("");
+  const [returnItemId, setReturnItemId] = useState<string | null>(null);
+  const [returnQuantity, setReturnQuantity] = useState(1);
+  const [pdfFormat, setPdfFormat] = useState<"iqd" | "usd" | "technical">("iqd");
+  useEffect(() => {
+    setQuoteNumberDraft(quote.number);
+    setClientReferenceDraft(quote.clientReference ?? "");
+    setQuoteNumberError("");
+    setClientReferenceError("");
+  }, [quote.id, quote.number, quote.clientReference]);
+  const canGenerateDelivery = quote.items.some(item => (item.quantityToShip ?? 0) > 0);
+  const hasDatasheetUrl = quote.items.some(item => isHttpUrl(item.datasheetUrl ?? ""));
   const totals = calculateQuoteTotals(quote);
-  const fields = state.settings.exportFields;
+  const returnItem = quote.items.find(item => item.id === returnItemId);
+  const findCustomer = (name: string) => state.customers.find(item => item.name.trim().toLowerCase() === name.trim().toLowerCase());
+
   return <>
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><button onClick={onBack} className="mb-2 inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-ink"><ArrowLeft size={12}/>All quotations</button><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[10px] text-[#75817e]">{quote.number}</span><span className="text-[#c4cace]">/</span><h1 className="text-[22px] font-semibold tracking-[-.04em]">{quote.title}</h1><StatusPill tone={quote.status === "Sent" ? "blue" : quote.status === "Accepted" ? "green" : "gray"}>{quote.status}</StatusPill></div><p className="mt-1 text-[10px] text-muted">Prepared for {quote.customer} · Created {shortDate(quote.createdAt)}</p></div><div className="flex flex-wrap gap-2"><ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onExportExcel}>Download Excel</ActionButton><ActionButton icon={ArrowDownToLine} onClick={onExportPdf}>Download PDF</ActionButton></div></div>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <button onClick={onBack} className="mb-2 inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-[#183561]"><ArrowLeft size={12}/>All quotations</button>
+        <div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[10px] text-[#0f4ba3]">{quote.number}</span><span className="text-[#c9cacc]">/</span><h1 className="text-[22px] font-semibold tracking-[-.03em] text-[#183561]">{quote.title}</h1><StatusPill tone={quote.status === "Sent" ? "blue" : quote.status === "Accepted" ? "green" : quote.status === "Expired" ? "red" : "gray"}>{quote.status}</StatusPill></div>
+        <p className="mt-1 text-[10px] text-muted">Prepared for {quote.customer} · Created {shortDate(quote.createdAt)}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onExportExcel}>Download Excel</ActionButton>
+        <select aria-label="PDF document type" className="h-9 rounded-lg border border-line bg-white px-2.5 text-[10px] text-[#183561]" value={pdfFormat} onChange={event => setPdfFormat(event.target.value as typeof pdfFormat)}>
+          <option value="iqd">Quotation IQD</option>
+          <option value="usd">Quotation USD</option>
+          <option value="technical">Technical Quotation</option>
+        </select>
+        <ActionButton variant="secondary" icon={ArrowDownToLine} disabled={pdfFormat === "technical" && !hasDatasheetUrl} onClick={() => onExportPdf(pdfFormat)}>Generate PDF</ActionButton>
+        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onPurchaseOrder}>Purchase order</ActionButton>
+        <ActionButton icon={Truck} onClick={onDeliveryRequest} disabled={!canWrite || !canGenerateDelivery}>Delivery request</ActionButton>
+      </div>
+    </div>
     <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_320px]">
       <div className="min-w-0 space-y-4">
-        <Card className="p-5"><div className="mb-4 flex items-center justify-between"><div><p className="text-[12px] font-semibold">Customer & delivery</p><p className="mt-0.5 text-[10px] text-muted">Account details shown on this quotation</p></div><ContactRound size={16} className="text-[#7b9085]"/></div><div className="grid gap-3 sm:grid-cols-2"><Field label="Customer / company"><select disabled={!canWrite} className={selectClass} value={quote.customer} onChange={e => { const customer = EXAMPLE_CUSTOMERS.find(item => item.name === e.target.value); onUpdate(current => ({ ...current, customer: e.target.value, billTo: customer?.address ?? current.billTo, shipTo: customer?.shipping ?? current.shipTo })); }}>{EXAMPLE_CUSTOMERS.map(item => <option key={item.name}>{item.name}</option>)}</select></Field><Field label="Contact"><select disabled={!canWrite} className={selectClass} value={quote.contact} onChange={e => { const contact = EXAMPLE_CONTACTS.find(person => person.name === e.target.value); onUpdate(current => ({ ...current, contact: e.target.value, contactEmail: contact?.email ?? "" })); }}>{EXAMPLE_CONTACTS.map(person => <option key={person.name}>{person.name}</option>)}</select></Field><Field label="Bill to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.billTo} onChange={e => onUpdate(current => ({ ...current, billTo: e.target.value }))}/></Field><Field label="Ship to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.shipTo} onChange={e => onUpdate(current => ({ ...current, shipTo: e.target.value }))}/></Field></div></Card>
-        <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-4"><div><p className="text-[12px] font-semibold">Items</p><p className="mt-0.5 text-[10px] text-muted">Catalog products and manual write-ins</p></div><div className="flex gap-2"><ActionButton variant="secondary" icon={Package} onClick={onCatalog} disabled={!canWrite}>Browse products</ActionButton><ActionButton icon={Plus} onClick={onWriteIn} disabled={!canWrite}>Write-in item</ActionButton></div></div><div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left"><thead><tr className="h-9 border-b border-line bg-[#fafbfa] text-[9px] font-medium text-muted"><th className="px-4">Item</th><th className="w-[84px] px-2">Qty</th><th className="w-[112px] px-2">Cost · USD</th><th className="w-[94px] px-2">Markup %</th><th className="w-[125px] px-3 text-right">Unit price</th><th className="w-[125px] px-4 text-right">Line total</th><th className="w-8"/></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{quote.items.map(item => <tr key={item.id} className="group min-h-14 hover:bg-[#fbfcfb]"><td className="px-4 py-2.5"><div className="flex items-start gap-2"><span className={classNames("mt-0.5 rounded px-1.5 py-0.5 text-[8px] font-medium", item.source === "quickbooks" ? "bg-[#eff2fa] text-[#61769a]" : "bg-[#f3f0e8] text-[#8e7955]")}>{item.source === "quickbooks" ? "QB" : "WRITE-IN"}</span><div className="min-w-0 flex-1"><input disabled={!canWrite} value={item.description} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, description: e.target.value } : row) }))} className="w-full min-w-[180px] border-0 bg-transparent text-[11px] font-medium outline-none disabled:cursor-default"/><input disabled={!canWrite} value={item.sku} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, sku: e.target.value } : row) }))} placeholder="SKU" className="mt-0.5 w-full border-0 bg-transparent font-mono text-[9px] text-muted outline-none disabled:cursor-default"/></div></div></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" step="any" value={item.quantity} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, quantity: Number(e.target.value) || 0 } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" step="0.01" value={item.unitCost} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, unitCost: Number(e.target.value) || 0 } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/></td><td className="px-2"><div className="relative"><input disabled={!canWrite} type="number" min="0" step="0.1" value={item.markupPercent} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, markupPercent: Number(e.target.value) || 0 } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 pr-5 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/><span className="absolute right-2 top-[9px] text-[9px] text-muted">%</span></div></td><td className="px-3 text-right font-mono text-[10px] tabular-nums">{money(quoteUnitPrice(item, quote.fxRate), quote.currency)}</td><td className="px-4 text-right font-mono text-[10px] font-medium tabular-nums">{money(quoteLineTotal(item, quote.fxRate), quote.currency)}</td><td className="pr-3"><button disabled={!canWrite} onClick={() => onRemoveItem(item.id)} className="rounded p-1 text-[#a4acae] opacity-0 hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 disabled:hidden" title="Remove item"><X size={13}/></button></td></tr>)}{quote.items.length === 0 && <tr><td colSpan={7} className="py-10 text-center"><Package size={20} className="mx-auto text-[#a8b3ad]"/><p className="mt-2 text-[11px] font-medium">No line items yet</p><p className="mt-1 text-[10px] text-muted">Add products from the catalogue or write in a custom item.</p></td></tr>}</tbody></table></div>
-          <div className="border-t border-line bg-[#fcfdfc] px-5 py-4"><div className="mb-4 grid gap-3 sm:grid-cols-4"><Field label="Quote currency"><select disabled={!canWrite} className={selectClass} value={quote.currency} onChange={e => onUpdate(current => ({ ...current, currency: e.target.value as CurrencyCode, fxRate: e.target.value === "USD" ? 1 : current.currency === "USD" ? e.target.value === "IQD" ? 1310 : 0.92 : current.fxRate }))}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field><Field label="FX rate · 1 USD"><input disabled={!canWrite} type="number" min="0.000001" step="any" className={inputClass} value={quote.fxRate} onChange={e => onUpdate(current => ({ ...current, fxRate: Math.max(0.000001, Number(e.target.value) || 1) }))}/></Field><Field label="Tax %"><input disabled={!canWrite} type="number" min="0" step="0.01" className={inputClass} value={quote.taxPercent} onChange={e => onUpdate(current => ({ ...current, taxPercent: Math.max(0, Number(e.target.value) || 0) }))}/></Field><Field label="Valid until"><input disabled={!canWrite} type="date" className={inputClass} value={quote.validUntil} onChange={e => onUpdate(current => ({ ...current, validUntil: e.target.value }))}/></Field></div><div className="flex flex-col items-end gap-1.5"><TotalRow label="Cost subtotal" value={money(totals.costSubtotal, quote.currency)}/><TotalRow label="Markup amount" value={money(totals.markupAmount, quote.currency)} detail={`Across ${quote.items.length} line items`}/><TotalRow label="Subtotal" value={money(totals.subtotal, quote.currency)}/><TotalRow label={`Tax (${quote.taxPercent}%)`} value={money(totals.taxAmount, quote.currency)}/><div className="mt-2 flex w-full max-w-[300px] items-center justify-between rounded-lg bg-[#eaf2ee] px-3 py-2.5"><span className="text-[11px] font-semibold text-[#35584a]">Quotation total</span><span className="font-mono text-[13px] font-semibold tabular-nums text-[#315e53]">{money(totals.total, quote.currency)}</span></div><p className="mt-1 text-right text-[9px] text-muted">Unit price = USD cost × (1 + markup) × FX rate</p></div></div>
+        <Card className="p-5">
+          <div className="mb-4 flex items-center justify-between"><div><p className="text-[12px] font-semibold text-[#183561]">Customer &amp; delivery</p><p className="mt-0.5 text-[10px] text-muted">Account details shown on this quotation and its delivery requests</p></div><ContactRound size={16} className="text-[#0f4ba3]"/></div>
+          <div className="mb-3 grid gap-3 sm:grid-cols-3">
+            <Field label="Quotation number" hint="Generated from workspace sequence; editable here."><input required disabled={!canWrite} maxLength={100} className={inputClass} value={quoteNumberDraft} onChange={event => { const value = event.target.value; setQuoteNumberDraft(value); if (!value.trim()) { setQuoteNumberError("Quotation number is required."); return; } const duplicate = state.quotations.find(item => item.id !== quote.id && normalizeClientReference(item.number) === normalizeClientReference(value)); if (duplicate) { setQuoteNumberError(`Already used by ${duplicate.number}.`); return; } setQuoteNumberError(""); onUpdate(current => ({ ...current, number: value })); }}/>{quoteNumberError && <span role="alert" className="mt-1 block text-[9px] text-[#d84a4a]">{quoteNumberError}</span>}</Field>
+            <Field label="Client ref. / RFQ"><input disabled={!canWrite} maxLength={120} className={inputClass} placeholder="Optional; must be unique across quotations" value={clientReferenceDraft} onChange={event => { const value = event.target.value; setClientReferenceDraft(value); const duplicate = findClientReferenceConflict(state.quotations, value, quote.id); if (duplicate) { setClientReferenceError(`Already used by quotation ${duplicate.number}.`); return; } setClientReferenceError(""); onUpdate(current => ({ ...current, clientReference: value })); }}/>{clientReferenceError && <span role="alert" className="mt-1 block text-[9px] text-[#d84a4a]">{clientReferenceError}</span>}</Field>
+            <Field label="QuickBooks quotation no."><input disabled={!canWrite} maxLength={120} className={inputClass} value={quote.quickbooksQuoteNumber ?? ""} onChange={event => onUpdate(current => ({ ...current, quickbooksQuoteNumber: event.target.value }))} placeholder="Optional QuickBooks reference"/></Field>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Customer / company">
+              <input disabled={!canWrite} list="crm-customers-list" className={inputClass} value={quote.customer} onChange={e => {
+                const name = e.target.value;
+                const customer = findCustomer(name);
+                const primary = customer?.contacts[0];
+                const addr = customer ? [customer.name, customer.note].filter(Boolean).join("\n") : "";
+                onUpdate(current => ({
+                  ...current,
+                  customer: name,
+                  contact: primary?.name ?? current.contact,
+                  contactEmail: primary?.email ?? current.contactEmail,
+                  billTo: addr || current.billTo,
+                  shipTo: addr || current.shipTo,
+                }));
+              }}/>
+            </Field>
+            <Field label="Contact">
+              <input disabled={!canWrite} list="crm-contacts-list" className={inputClass} value={quote.contact} onChange={e => {
+                const contactName = e.target.value;
+                const customer = findCustomer(quote.customer);
+                const match = customer?.contacts.find(person => person.name.toLowerCase() === contactName.trim().toLowerCase());
+                onUpdate(current => ({ ...current, contact: contactName, contactEmail: match?.email ?? current.contactEmail }));
+              }}/>
+            </Field>
+            <Field label="Bill to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.billTo} onChange={e => onUpdate(current => ({ ...current, billTo: e.target.value }))}/></Field>
+            <Field label="Ship to · address and contact phone"><textarea disabled={!canWrite} className={textAreaClass} value={`${quote.shipTo}${quote.contactPhone ? `\nPhone: ${quote.contactPhone}` : ""}`} onChange={e => { const [address, phone] = e.target.value.split(/\nPhone:\s*/i, 2); onUpdate(current => ({ ...current, shipTo: address, contactPhone: phone ?? "" })); }}/></Field>
+          </div>
+          <div className="mt-3 max-w-xl"><Field label="Payment terms"><textarea disabled={!canWrite} rows={2} maxLength={500} className={textAreaClass} value={quote.paymentTerms ?? ""} onChange={event => onUpdate(current => ({ ...current, paymentTerms: event.target.value }))} placeholder="e.g. 50% advance, balance within 30 days"/></Field></div>
+          {pdfFormat === "technical" && !hasDatasheetUrl && <p className="mt-3 text-[10px] text-[#8a6110]">Add a valid HTTP(S) datasheet link to at least one item line to enable the technical PDF.</p>}
         </Card>
-        <Card className="p-5"><div className="mb-4 flex items-center justify-between"><div><p className="text-[12px] font-semibold">Quotation activity</p><p className="mt-0.5 text-[10px] text-muted">Emails, calls, messages, and internal notes</p></div><ActionButton variant="secondary" icon={Plus} onClick={onTimeline} disabled={!canWrite}>Log activity</ActionButton></div><Timeline timeline={quote.timeline}/></Card>
+        <AttachmentReferences attachments={quote.attachments} canWrite={canWrite} onUpload={onUploadReference}/>
+        <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-4"><div><p className="text-[12px] font-semibold text-[#183561]">Items</p><p className="mt-0.5 text-[10px] text-muted">Catalog products and manual write-ins</p></div><div className="flex flex-wrap gap-2"><ActionButton variant="secondary" icon={Download} onClick={onExportItems}>Export items</ActionButton><ActionButton variant="secondary" icon={FileSpreadsheet} onClick={() => itemImportRef.current?.click()} disabled={!canWrite}>Import Excel</ActionButton><input ref={itemImportRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={event => { const file = event.target.files?.[0]; if (file) onImportItems(file); event.target.value = ""; }}/><ActionButton variant="secondary" icon={Package} onClick={onCatalog} disabled={!canWrite}>Browse products</ActionButton><ActionButton icon={Plus} onClick={onWriteIn} disabled={!canWrite}>Write-in item</ActionButton></div></div>
+          {quote.items.length > 2 && <div className="flex flex-wrap items-center gap-2 border-b border-line bg-[#fafafa] px-5 py-3"><span className="mr-1 text-[10px] text-muted">{selectedItemIds.length} selected</span><input disabled={!canWrite} value={bulkSupplierName} onChange={event => setBulkSupplierName(event.target.value)} placeholder="Supplier name" aria-label="Bulk supplier name" className="h-8 w-40 rounded-md border border-line bg-white px-2 text-[10px]"/><input disabled={!canWrite} value={bulkSupplierPhone} onChange={event => setBulkSupplierPhone(event.target.value)} placeholder="Contact phone" aria-label="Bulk supplier phone" className="h-8 w-40 rounded-md border border-line bg-white px-2 text-[10px]"/><ActionButton variant="secondary" disabled={!canWrite || selectedItemIds.length === 0} onClick={() => { onUpdate(current => ({ ...current, items: current.items.map(item => selectedItemIds.includes(item.id) ? { ...item, providerName: bulkSupplierName.trim(), providerPhone: bulkSupplierPhone.trim() } : item) })); setSelectedItemIds([]); }}>Apply to selected</ActionButton></div>}
+          <div className="overflow-x-auto"><table className="w-full min-w-[1640px] border-collapse text-left"><thead><tr className="h-9 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-4"><label className="flex items-center gap-2"><input disabled={!canWrite} type="checkbox" aria-label="Select all quotation items" checked={quote.items.length > 0 && selectedItemIds.length === quote.items.length} onChange={event => setSelectedItemIds(event.target.checked ? quote.items.map(item => item.id) : [])}/>Item</label></th><th className="w-[84px] px-2">Qty</th><th className="w-[112px] px-2">Cost</th><th className="w-[94px] px-2">Markup %</th><th className="w-[130px] px-3">Sale unit price</th><th className="w-[90px] px-2">Tax %</th><th className="w-[125px] px-3 text-right">Line total</th><th className="w-[210px] px-2">Datasheet link</th><th className="w-[180px] px-2">Supplier information</th><th className="w-[120px] px-2">Qty to be shipped</th><th className="w-[100px] px-2">Qty shipped</th><th className="w-[130px] px-2">PO shipping status</th><th className="w-[86px] px-2">Return</th><th className="w-8"/></tr></thead><tbody className="divide-y divide-line">{quote.items.map(item => <tr key={item.id} className={classNames("group min-h-14", item.purchaseOrderShippingStatus === "Arrived" ? "bg-[#ebfcc4]/45 hover:bg-[#ebfcc4]/70" : "hover:bg-[#fafafa]")}><td className="px-4 py-2.5"><div className="flex items-start gap-2"><input disabled={!canWrite} type="checkbox" aria-label={`Select ${item.description} for bulk supplier assignment`} checked={selectedItemIds.includes(item.id)} onChange={event => setSelectedItemIds(ids => event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/><span className={classNames("mt-0.5 rounded px-1.5 py-0.5 text-[8px] font-semibold", item.source === "quickbooks" ? "bg-[#e8f0fe] text-[#0f4ba3]" : "bg-[#f2f2f2] text-[#4b5563]")}>{item.source === "quickbooks" ? "QB" : "WRITE-IN"}</span><div className="min-w-0 flex-1"><input disabled={!canWrite} value={item.description} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, description: e.target.value } : row) }))} className="w-full min-w-[180px] border-0 bg-transparent text-[11px] font-medium outline-none disabled:cursor-default"/><input disabled={!canWrite} value={item.sku} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, sku: e.target.value } : row) }))} placeholder="SKU" className="mt-0.5 w-full border-0 bg-transparent font-mono text-[9px] text-muted outline-none disabled:cursor-default"/></div></div></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" step="any" value={item.quantity} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, quantity: Number(e.target.value) || 0 } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" step="0.01" value={item.unitCost} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, unitCost: Number(e.target.value) || 0 } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/></td><td className="px-2"><div className="relative"><input disabled={!canWrite} type="number" min="-100" step="0.1" value={typeof item.salePrice === "number" && item.unitCost * quote.fxRate > 0 ? Number(((item.salePrice / (item.unitCost * quote.fxRate) - 1) * 100).toFixed(1)) : item.markupPercent} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, markupPercent: Number(e.target.value) || 0, salePrice: undefined } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-2 pr-5 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/><span className="absolute right-2 top-[9px] text-[9px] text-muted">%</span></div></td><td className="px-3"><input disabled={!canWrite} aria-label={`Sale unit price for ${item.description}`} type="number" min="0" step="0.01" value={item.salePrice ?? quoteUnitPrice(item, quote.fxRate)} onChange={e => { const salePrice = Math.max(0, Number(e.target.value) || 0); const convertedCost = item.unitCost * quote.fxRate; const markupPercent = convertedCost > 0 ? (salePrice / convertedCost - 1) * 100 : 0; onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, salePrice, markupPercent } : row) })); }} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] tabular-nums disabled:bg-transparent"/></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" step="0.01" aria-label={`Tax percent for ${item.description}`} value={item.lineTaxPercent ?? ""} placeholder="Default" onChange={e => { const raw = e.target.value; onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, lineTaxPercent: raw === "" ? undefined : Math.max(0, Number(raw) || 0) } : row) })); }} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] disabled:bg-transparent"/></td><td className="px-3 text-right font-mono text-[10px] font-medium tabular-nums">{money(quoteLineTotal(item, quote.fxRate), quote.currency)}</td><td className="px-2"><input disabled={!canWrite} type="url" aria-label={`Datasheet link for ${item.description}`} value={item.datasheetUrl ?? ""} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, datasheetUrl: e.target.value } : row) }))} placeholder="https://…" className="h-8 w-[190px] rounded-md border border-line bg-white px-2 text-[9px] disabled:bg-transparent"/></td><td className="px-2"><div className="space-y-1"><input disabled={!canWrite} aria-label={`Supplier name for ${item.description}`} value={item.providerName ?? ""} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, providerName: e.target.value } : row) }))} placeholder="Supplier name" className="h-7 w-full min-w-[150px] rounded-md border border-line bg-white px-2 text-[10px] disabled:bg-transparent"/><input disabled={!canWrite} aria-label={`Supplier phone for ${item.description}`} type="tel" value={item.providerPhone ?? ""} onChange={e => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, providerPhone: e.target.value } : row) }))} placeholder="Contact phone" className="h-7 w-full min-w-[150px] rounded-md border border-line bg-white px-2 text-[10px] disabled:bg-transparent"/></div></td><td className="px-2"><input disabled={!canWrite} type="number" min="0" max={Math.max(0, item.quantity - (item.quantityShipped ?? 0))} step="any" aria-label={`Quantity to be shipped for ${item.description}`} value={item.quantityToShip ?? 0} onChange={e => { const remaining = Math.max(0, item.quantity - (item.quantityShipped ?? 0)); onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, quantityToShip: Math.min(remaining, Math.max(0, Number(e.target.value) || 0)) } : row) })); }} className="h-8 w-full rounded-md border border-line bg-white px-2 text-right font-mono text-[10px] disabled:bg-transparent"/></td><td className="px-2 text-right font-mono text-[10px] tabular-nums text-muted" title={`${item.quantityReturned ?? 0} returned`}>{item.quantityShipped ?? 0}</td><td className="px-2"><select disabled={!canWrite} aria-label={`Purchase-order shipping status for ${item.description}`} value={item.purchaseOrderShippingStatus ?? "Pending"} onChange={event => onUpdate(current => ({ ...current, items: current.items.map(row => row.id === item.id ? { ...row, purchaseOrderShippingStatus: event.target.value as NonNullable<QuoteItem["purchaseOrderShippingStatus"]> } : row) }))} className="h-8 w-full rounded-md border border-line bg-white px-1.5 text-[10px] disabled:bg-transparent"><option>Pending</option><option>In transit</option><option>Arrived</option></select></td><td className="px-2">{(item.quantityShipped ?? 0) > 0 ? <button disabled={!canWrite} onClick={() => { setReturnItemId(item.id); setReturnQuantity(1); }} className="rounded-md border border-line bg-white px-2 py-1.5 text-[9px] font-medium text-[#183561] hover:bg-[#eef2f8] disabled:opacity-50">Return</button> : <span className="text-[10px] text-muted">—</span>}</td><td className="pr-3"><button disabled={!canWrite} onClick={() => onRemoveItem(item.id)} className="rounded p-1 text-muted opacity-0 hover:bg-[#fbe9e9] hover:text-[#d84a4a] group-hover:opacity-100 disabled:hidden" title="Remove item"><X size={13}/></button></td></tr>)}{quote.items.length === 0 && <tr><td colSpan={14} className="py-10 text-center"><Package size={20} className="mx-auto text-[#c9cacc]"/><p className="mt-2 text-[11px] font-medium">No line items yet</p><p className="mt-1 text-[10px] text-muted">Add products from the catalogue or write in a custom item.</p></td></tr>}</tbody></table></div>
+          <div className="border-t border-line bg-[#fafafa] px-5 py-4">
+            <div className="mb-4 grid gap-3 sm:grid-cols-4">
+              <Field label="Quote currency"><select disabled={!canWrite} className={selectClass} value={quote.currency} onChange={e => onUpdate(current => ({ ...current, currency: e.target.value as CurrencyCode, fxRate: e.target.value === "USD" ? 1 : current.currency === "USD" ? e.target.value === "IQD" ? 1310 : 0.92 : current.fxRate }))}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field>
+              <Field label="FX rate · 1 USD"><input disabled={!canWrite} type="number" min="0.000001" step="any" className={inputClass} value={quote.fxRate} onChange={e => onUpdate(current => ({ ...current, fxRate: Math.max(0.000001, Number(e.target.value) || 1) }))}/></Field>
+              <Field label="Tax %"><input disabled={!canWrite} type="number" min="0" step="0.01" className={inputClass} value={quote.taxPercent} onChange={e => onUpdate(current => ({ ...current, taxPercent: Math.max(0, Number(e.target.value) || 0) }))}/></Field>
+              <Field label="Valid until"><input disabled={!canWrite} type="date" className={inputClass} value={quote.validUntil} onChange={e => onUpdate(current => ({ ...current, validUntil: e.target.value }))}/></Field>
+            </div>
+            <div className="flex flex-col items-end gap-1.5">
+              <TotalRow label="Cost subtotal" value={money(totals.costSubtotal, quote.currency)}/>
+              <TotalRow label="Markup amount" value={money(totals.markupAmount, quote.currency)} detail={`Across ${quote.items.length} line items`}/>
+              <TotalRow label="Subtotal" value={money(totals.subtotal, quote.currency)}/>
+              <TotalRow label="Tax total" value={money(totals.taxAmount, quote.currency)}/>
+              <div className="mt-2 flex w-full max-w-[300px] items-center justify-between rounded-lg bg-[#183561] px-3.5 py-2.5 text-white"><span className="text-[11px] font-semibold">Quotation total</span><span className="font-mono text-[13px] font-semibold tabular-nums text-[#71f05f]">{money(totals.total, quote.currency)}</span></div>
+              <p className="mt-1 text-right text-[9px] text-muted">Unit price = USD cost × (1 + markup) × FX rate</p>
+            </div>
+          </div>
+          <div className="border-t border-line bg-[#fafafa] px-5 pb-4">
+            <div className="max-w-sm">
+              <Field label="USD to IQD PDF rate · 1 USD">
+                <input disabled={!canWrite} type="number" min="0.000001" step="any" className={inputClass} value={quote.usdToIqdRate} onChange={e => onUpdate(current => ({ ...current, usdToIqdRate: Math.max(0.000001, Number(e.target.value) || DEFAULT_USD_TO_IQD_RATE) }))}/>
+                <span className="mt-1 block text-[9px] text-muted">Used only for IQD PDF conversion; does not change this quotation’s currency FX rate or totals.</span>
+              </Field>
+            </div>
+          </div>
+        </Card>
+        <Card className="p-5"><div className="mb-4 flex items-center justify-between"><div><p className="text-[12px] font-semibold text-[#183561]">Quotation activity</p><p className="mt-0.5 text-[10px] text-muted">Emails, calls, messages, and internal notes</p></div><ActionButton variant="secondary" icon={Plus} onClick={onTimeline} disabled={!canWrite}>Log activity</ActionButton></div><Timeline timeline={quote.timeline}/></Card>
       </div>
-      <aside className="space-y-4"><Card className="p-4"><div className="flex items-center justify-between"><div><p className="text-[11px] font-semibold">Quote summary</p><p className="mt-0.5 text-[9px] text-muted">Current document totals</p></div><Calculator size={15} className="text-[#809287]"/></div><div className="mt-4 space-y-3"><SummaryLine label="Customer" value={quote.customer}/><SummaryLine label="Contact" value={quote.contact}/><SummaryLine label="Owner" value={quote.owner}/><SummaryLine label="Valid until" value={shortDate(quote.validUntil)}/><div className="border-t border-line pt-3"><SummaryLine label="Currency" value={quote.currency}/><SummaryLine label="1 USD =" value={`${quote.fxRate.toLocaleString()} ${quote.currency}`}/></div></div><div className="mt-4 rounded-lg bg-[#f3f7f4] p-3"><p className="text-[9px] uppercase tracking-[.11em] text-[#71827a]">Total</p><p className="mt-1 font-mono text-[19px] font-semibold tracking-tight tabular-nums text-[#315e53]">{money(totals.total, quote.currency)}</p><p className="mt-1 text-[9px] text-[#829087]">{quote.items.length} items · includes {quote.taxPercent}% tax</p></div><Field label="Status"><select disabled={!canWrite} className={selectClass} value={quote.status} onChange={e => onUpdate(current => ({ ...current, status: e.target.value as Quotation["status"] }))}><option>Draft</option><option>Sent</option><option>Accepted</option><option>Expired</option></select></Field></Card>
-        <Card className="p-4"><div className="flex items-center justify-between"><p className="text-[11px] font-semibold">Document style</p><SlidersHorizontal size={14} className="text-[#829087]"/></div><select disabled={!canWrite} className={`${selectClass} mt-3`} value={quote.design} onChange={e => onUpdate(current => ({ ...current, design: e.target.value as Quotation["design"] }))}><option>Slate</option><option>Paper</option><option>Bold</option></select><p className="mt-2 text-[9px] leading-4 text-muted">Manage Bill To, Ship To, field mapping, and the quote logo in Workspace settings → Documents.</p><button className="mt-2 text-[10px] font-medium text-[#315e53]" onClick={() => onUpdate(current => ({ ...current, design: state.settings.defaultDesign }))}>Use workspace default</button></Card>
-        <Card className="p-4"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-[#678675]"/><p className="text-[10px] font-semibold">Calculation detail</p></div><p className="mt-2 text-[9px] leading-4 text-muted">Each line keeps its cost and markup, then multiplies the converted unit price by quantity. The quote's own FX rate is applied to every item and saved with the document.</p></Card></aside>
+      <aside className="space-y-4">
+        <Card className="p-4">
+          <div className="flex items-center justify-between"><div><p className="text-[11px] font-semibold text-[#183561]">Quote summary</p><p className="mt-0.5 text-[9px] text-muted">Current document totals</p></div><Calculator size={15} className="text-[#0f4ba3]"/></div>
+          <div className="mt-4 space-y-3">
+            <div className="flex items-start justify-between gap-3"><span className="text-[9px] text-muted">Customer</span><a href="/contacts" className="max-w-[170px] text-right text-[9px] font-medium text-[#0f4ba3] underline">{quote.customer || "—"}</a></div>
+            <div className="flex items-start justify-between gap-3"><span className="text-[9px] text-muted">Contact</span><a href="/contacts" className="max-w-[170px] text-right text-[9px] font-medium text-[#0f4ba3] underline">{quote.contact || "—"}</a></div>
+            <SummaryLine label="Owner" value={quote.owner}/>
+            <SummaryLine label="Valid until" value={shortDate(quote.validUntil)}/>
+            <div className="border-t border-line pt-3"><SummaryLine label="Currency" value={quote.currency}/><SummaryLine label="1 USD =" value={`${quote.fxRate.toLocaleString()} ${quote.currency}`}/></div>
+          </div>
+          <div className="mt-4 rounded-lg bg-[#eef2f8] p-3"><p className="text-[9px] font-semibold uppercase tracking-[.11em] text-[#0f4ba3]">Total</p><p className="mt-1 font-mono text-[19px] font-semibold tracking-tight tabular-nums text-[#183561]">{money(totals.total, quote.currency)}</p><p className="mt-1 text-[9px] text-muted">{quote.items.length} items · line tax overrides quote default</p></div>
+          <div className="mt-4"><Field label="Status"><select disabled={!canWrite} className={selectClass} value={quote.status} onChange={e => onUpdate(current => ({ ...current, status: e.target.value as Quotation["status"] }))}><option>Draft</option><option>Sent</option><option>Accepted</option><option>Expired</option></select></Field></div>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center justify-between"><p className="text-[11px] font-semibold text-[#183561]">Document options</p><SlidersHorizontal size={14} className="text-[#0f4ba3]"/></div>
+          <div className="mt-3 space-y-2.5">
+            <label className="flex items-center gap-2 text-[10px] font-medium text-[#183561]">
+              <input disabled={!canWrite} type="checkbox" checked={Boolean(quote.showAuthorization)} onChange={e => onUpdate(current => ({ ...current, showAuthorization: e.target.checked }))}/>
+              Show Authorized Person block on PDF
+            </label>
+            <label className="flex items-center gap-2 text-[10px] font-medium text-[#183561]">
+              <input disabled={!canWrite} type="checkbox" checked={Boolean(quote.showSignature)} onChange={e => onUpdate(current => ({ ...current, showSignature: e.target.checked }))}/>
+              Show Signature block on PDF
+            </label>
+            <p className="text-[9px] leading-4 text-muted">Both blocks are hidden by default. Toggle them per quotation whenever formal sign-off is required.</p>
+          </div>
+          <div className="mt-4 border-t border-line pt-3">
+            <Field label="Document style">
+              <select disabled={!canWrite} className={selectClass} value={quote.design} onChange={e => onUpdate(current => ({ ...current, design: e.target.value as Quotation["design"] }))}><option>Slate</option><option>Paper</option><option>Bold</option></select>
+            </Field>
+            <button className="mt-2 text-[10px] font-medium text-[#0f4ba3] hover:underline" onClick={() => onUpdate(current => ({ ...current, design: state.settings.defaultDesign }))}>Use workspace default</button>
+          </div>
+        </Card>
+      </aside>
     </div>
+    {returnItem && <Modal title="Return shipped items" onClose={() => setReturnItemId(null)}><div><p className="mb-4 text-[11px] text-muted">{returnItem.description} · {returnItem.quantityShipped ?? 0} currently shipped · {returnItem.quantityReturned ?? 0} previously returned</p><Field label="Quantity to return"><input autoFocus required type="number" min="0.001" max={returnItem.quantityShipped ?? 0} step="any" value={returnQuantity} onChange={event => setReturnQuantity(Number(event.target.value) || 0)} className={inputClass}/></Field><div className="mt-5 flex justify-end gap-2"><ActionButton variant="secondary" onClick={() => setReturnItemId(null)}>Cancel</ActionButton><ActionButton disabled={!canWrite || returnQuantity <= 0 || returnQuantity > (returnItem.quantityShipped ?? 0)} onClick={() => { const quantity = Math.min(returnItem.quantityShipped ?? 0, Math.max(0, Number(returnQuantity) || 0)); if (quantity > 0) { onReturnItem(returnItem.id, quantity); setReturnItemId(null); } }}>Confirm return</ActionButton></div></div></Modal>}
   </>;
 }
+
 function TotalRow({ label, value, detail }: { label: string; value: string; detail?: string }) {
-  return <div className="flex w-full max-w-[300px] items-center justify-between gap-3"><span className="text-[10px] text-[#7b858b]">{label}{detail && <span className="ml-1 text-[9px]">· {detail}</span>}</span><span className="font-mono text-[10px] tabular-nums">{value}</span></div>;
+  return <div className="flex w-full max-w-[300px] items-center justify-between gap-3"><span className="text-[10px] text-[#5f6873]">{label}{detail && <span className="ml-1 text-[9px]">· {detail}</span>}</span><span className="font-mono text-[10px] tabular-nums">{value}</span></div>;
 }
 function SummaryLine({ label, value }: { label: string; value: string }) {
   return <div className="flex items-start justify-between gap-3"><span className="text-[9px] text-muted">{label}</span><span className="max-w-[170px] text-right text-[9px] font-medium">{value || "—"}</span></div>;
 }
+function AttachmentReferences({ attachments = [], canWrite, onUpload, title = "Reference files" }: { attachments?: FileAttachment[]; canWrite: boolean; onUpload: (file: File) => Promise<void>; title?: string }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const formatSize = (size: number) => size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  const chooseFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { setError("Files must be 20 MB or smaller."); return; }
+    setError("");
+    setUploading(true);
+    try { await onUpload(file); } catch (uploadError) { setError(uploadError instanceof Error ? uploadError.message : "Unable to upload this file."); }
+    finally { setUploading(false); }
+  };
+  return <Card className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-[11px] font-semibold text-[#183561]">{title}</p><p className="mt-0.5 text-[9px] text-muted">Private files stored separately from workspace data · 20 MB max each</p></div><div><input ref={inputRef} type="file" className="hidden" onChange={event => void chooseFile(event)}/><ActionButton variant="secondary" icon={FileText} disabled={!canWrite || uploading} onClick={() => inputRef.current?.click()}>{uploading ? "Uploading…" : "Attach file"}</ActionButton></div></div>
+    {error && <p role="alert" className="mt-2 text-[9px] text-[#d84a4a]">{error}</p>}
+    {attachments.length ? <div className="mt-3 divide-y divide-line rounded-lg border border-line">{attachments.map(file => <div key={file.id} className="flex items-center gap-2.5 px-3 py-2.5"><FileText size={14} className="shrink-0 text-[#0f4ba3]"/><div className="min-w-0 flex-1"><p className="truncate text-[10px] font-medium">{file.name}</p><p className="mt-0.5 text-[8px] text-muted">{formatSize(file.size)} · {file.uploadedBy} · {shortDate(file.uploadedAt)}</p></div><a href={`/api/crm/attachments/${encodeURIComponent(file.id)}`} target="_blank" rel="noopener noreferrer" className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line px-2 text-[9px] font-medium text-[#183561] hover:bg-[#eef2f8]"><Download size={11}/>Download</a></div>)}</div> : <p className="mt-3 rounded-lg border border-dashed border-line px-3 py-4 text-center text-[9px] text-muted">No reference files attached yet.</p>}
+  </Card>;
+}
 function Timeline({ timeline }: { timeline: QuoteActivity[] }) {
   const ordered = [...timeline].sort((a, b) => new Date(b.occurredAt).getTime() - new Date(a.occurredAt).getTime());
   const icon = (kind: ActivityKind) => kind === "email" ? Mail : kind === "phone" ? Phone : kind === "message" ? MessageSquare : Pencil;
-  return <div className="space-y-3">{ordered.map(item => { const Icon = icon(item.kind); return <div className="flex gap-3" key={item.id}><div className="relative flex w-7 shrink-0 justify-center"><span className="z-10 flex h-7 w-7 items-center justify-center rounded-full border border-line bg-white text-[#6b8376]"><Icon size={12}/></span></div><div className="min-w-0 flex-1 rounded-lg bg-[#fafbfa] px-3 py-2.5"><div className="flex flex-wrap items-baseline justify-between gap-1"><p className="text-[10px] font-semibold">{item.title}</p><time className="text-[9px] text-muted">{shortDate(item.occurredAt)}</time></div>{item.body && <p className="mt-1 whitespace-pre-wrap text-[10px] leading-4 text-[#68747d]">{item.body}</p>}<p className="mt-1.5 text-[9px] text-[#99a2a6]">{item.author} · {item.kind}</p></div></div>; })}{ordered.length === 0 && <p className="py-5 text-center text-[10px] text-muted">No activity logged yet.</p>}</div>;
+  return <div className="max-h-[420px] space-y-3 overflow-y-auto pr-2">{ordered.map(item => { const Icon = icon(item.kind); return <div className="flex gap-3" key={item.id}><div className="relative flex w-7 shrink-0 justify-center"><span className="z-10 flex h-7 w-7 items-center justify-center rounded-full border border-line bg-white text-[#0f4ba3]"><Icon size={12}/></span></div><div className="min-w-0 flex-1 rounded-lg bg-[#f2f2f2]/60 px-3 py-2.5"><div className="flex flex-wrap items-baseline justify-between gap-1"><p className="text-[10px] font-semibold text-[#183561]">{item.title}</p><time className="text-[9px] text-muted">{shortDate(item.occurredAt)}</time></div>{item.body && <p className="mt-1 whitespace-pre-wrap text-[10px] leading-4 text-[#4b5563]">{item.body}</p>}{item.url && isHttpUrl(item.url) && <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-[10px] text-[#0f4ba3] underline"><Link2 size={11}/>{item.url}</a>}<p className="mt-1.5 text-[9px] text-muted">{item.author} · {item.kind}</p></div></div>; })}{ordered.length === 0 && <p className="py-5 text-center text-[10px] text-muted">No activity logged yet.</p>}</div>;
 }
 function CatalogPicker({ products, onClose, onAdd }: { products: Product[]; onClose: () => void; onAdd: (products: Product[]) => void }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const available = products.filter(product => product.selected && `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(query.toLowerCase()));
-  return <Modal title="Add catalogue products" description="Choose from your active product catalogue. QuickBooks rows are sample data until a live connector is authorized." onClose={onClose} wide><div className="mb-3 flex items-center justify-between gap-3"><div className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-line px-3 text-muted"><Search size={13}/><input className="w-full bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search product or SKU"/></div><StatusPill tone="blue">{available.length} products</StatusPill></div><div className="max-h-[50vh] overflow-auto rounded-lg border border-line"><table className="w-full min-w-[600px] text-left"><thead><tr className="h-9 border-b border-line bg-[#fafbfa] text-[9px] text-muted"><th className="w-10 px-3"/><th className="px-2">Product</th><th className="px-2">SKU</th><th className="px-2">Source</th><th className="px-3 text-right">Unit cost</th></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{available.map(product => <tr key={product.id} className="h-12 hover:bg-[#fafbfa]"><td className="px-3"><input type="checkbox" checked={selected.includes(product.id)} onChange={e => setSelected(current => e.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))}/></td><td className="px-2"><p className="text-[10px] font-medium">{product.name}</p><p className="mt-0.5 text-[9px] text-muted">{product.category}</p></td><td className="px-2 font-mono text-[9px] text-muted">{product.sku || "—"}</td><td className="px-2"><StatusPill tone={product.source === "quickbooks" ? "blue" : "gray"}>{product.source === "quickbooks" ? "QuickBooks · sample" : "Write-in"}</StatusPill></td><td className="px-3 text-right font-mono text-[10px]">{money(product.unitCost, product.currency)}</td></tr>)}</tbody></table>{available.length === 0 && <p className="py-10 text-center text-[10px] text-muted">No selected catalogue products match.</p>}</div><div className="mt-4 flex items-center justify-between"><p className="text-[10px] text-muted">{selected.length} selected</p><div className="flex gap-2"><ActionButton variant="secondary" onClick={onClose}>Cancel</ActionButton><ActionButton icon={Plus} onClick={() => onAdd(products.filter(product => selected.includes(product.id)))} disabled={selected.length === 0}>Add selected</ActionButton></div></div></Modal>;
+  return <Modal title="Add catalogue products" description="Choose from your active product catalogue." onClose={onClose} wide><div className="mb-3 flex items-center justify-between gap-3"><div className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-line px-3 text-muted"><Search size={13}/><input className="w-full bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search product or SKU"/></div><StatusPill tone="blue">{available.length} products</StatusPill></div><div className="max-h-[50vh] overflow-auto rounded-lg border border-line"><table className="w-full min-w-[600px] text-left"><thead><tr className="h-9 border-b border-line bg-[#f2f2f2]/60 text-[9px] text-muted"><th className="w-10 px-3"/><th className="px-2">Product</th><th className="px-2">SKU</th><th className="px-2">Source</th><th className="px-3 text-right">Unit cost</th></tr></thead><tbody className="divide-y divide-line">{available.map(product => <tr key={product.id} className="h-12 hover:bg-[#fafafa]"><td className="px-3"><input type="checkbox" checked={selected.includes(product.id)} onChange={e => setSelected(current => e.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))}/></td><td className="px-2"><p className="text-[10px] font-medium">{product.name}</p><p className="mt-0.5 text-[9px] text-muted">{product.category}</p></td><td className="px-2 font-mono text-[9px] text-muted">{product.sku || "—"}</td><td className="px-2"><StatusPill tone={product.source === "quickbooks" ? "blue" : "gray"}>{product.source === "quickbooks" ? "QuickBooks" : "Write-in"}</StatusPill></td><td className="px-3 text-right font-mono text-[10px]">{money(product.unitCost, product.currency)}</td></tr>)}</tbody></table>{available.length === 0 && <p className="py-10 text-center text-[10px] text-muted">No selected catalogue products match.</p>}</div><div className="mt-4 flex items-center justify-between"><p className="text-[10px] text-muted">{selected.length} selected</p><div className="flex gap-2"><ActionButton variant="secondary" onClick={onClose}>Cancel</ActionButton><ActionButton icon={Plus} onClick={() => onAdd(products.filter(product => selected.includes(product.id)))} disabled={selected.length === 0}>Add selected</ActionButton></div></div></Modal>;
 }
 
 function ProductsView({ state, canAdmin, onSelect, onCreate }: { state: WorkspaceState; canAdmin: boolean; onSelect: (id: string, selected: boolean) => void; onCreate: () => void }) {
@@ -546,58 +1475,385 @@ function ProductsView({ state, canAdmin, onSelect, onCreate }: { state: Workspac
   const products = state.products.filter(product => `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(query.toLowerCase()));
   const selectedCount = state.products.filter(product => product.selected).length;
   return <><SectionHeader eyebrow="PRODUCT CATALOGUE" title="Products" description="Choose the items your team can add to quotations." actions={<div className="flex gap-2"><ActionButton variant="secondary" icon={RefreshCw} onClick={() => window.location.assign("/integrations")} disabled={!canAdmin}>QuickBooks setup</ActionButton><ActionButton icon={Plus} onClick={onCreate} disabled={!canAdmin}>Add write-in product</ActionButton></div>}/>
-    <div className="mb-4 grid gap-3 sm:grid-cols-3"><Metric label="Catalogue products" value={state.products.length.toString()} detail="Available for quotations" icon={Package}/><Metric label="Selected for quote entry" value={selectedCount.toString()} detail="Visible in the product picker" icon={CheckCircle2}/><Metric label="QuickBooks catalogue" value={state.products.filter(p => p.source === "quickbooks").length.toString()} detail="Illustrative records · not synced" icon={Cloud}/></div>
-    <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4"><div className="flex h-9 w-full max-w-sm items-center gap-2 rounded-lg border border-line bg-white px-3 text-muted"><Search size={13}/><input className="w-full bg-transparent text-[11px] outline-none" placeholder="Search products" value={query} onChange={e => setQuery(e.target.value)}/></div><div className="flex items-center gap-2 text-[10px] text-muted"><span className="h-2 w-2 rounded-full bg-[#4c8d6a]"/>Selected products are available to your quote team</div></div><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr className="h-10 border-b border-line bg-[#fafbfa] text-[9px] font-medium text-muted"><th className="w-12 px-4">Use</th><th className="px-2">Product</th><th className="px-2">SKU</th><th className="px-2">Category</th><th className="px-2">Source</th><th className="px-4 text-right">Unit cost</th></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{products.map(product => <tr key={product.id} className="h-[58px] hover:bg-[#fbfcfb]"><td className="px-4"><input type="checkbox" checked={product.selected} disabled={!canAdmin} onChange={e => onSelect(product.id, e.target.checked)} aria-label={`Select ${product.name}`}/></td><td className="px-2"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#f0f4f1] text-[#6a8476]"><Package size={13}/></span><div><p className="text-[10px] font-medium">{product.name}</p><p className="mt-0.5 max-w-[350px] truncate text-[9px] text-muted">{product.description}</p></div></div></td><td className="px-2 font-mono text-[9px] text-muted">{product.sku || "—"}</td><td className="px-2 text-[10px] text-muted">{product.category}</td><td className="px-2"><StatusPill tone={product.source === "quickbooks" ? "blue" : "gray"}>{product.source === "quickbooks" ? "QuickBooks · sample" : "Write-in"}</StatusPill></td><td className="px-4 text-right font-mono text-[10px]">{money(product.unitCost, product.currency)}</td></tr>)}</tbody></table></div><div className="border-t border-line bg-[#fcfdfc] px-4 py-3 text-[9px] leading-4 text-muted">QuickBooks product rows are illustrative to preview the selection workflow. Live product synchronization requires Intuit app credentials, OAuth authorization, and a field mapping review.</div></Card>
+    <div className="mb-4 grid gap-3 sm:grid-cols-3"><Metric label="Catalogue products" value={state.products.length.toString()} detail="Available for quotations" icon={Package} accent="navy"/><Metric label="Selected for quote entry" value={selectedCount.toString()} detail="Visible in the product picker" icon={CheckCircle2} accent="green"/><Metric label="QuickBooks catalogue" value={state.products.filter(p => p.source === "quickbooks").length.toString()} detail="Synced QuickBooks items" icon={Cloud} accent="blue"/></div>
+    <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4"><div className="flex h-9 w-full max-w-sm items-center gap-2 rounded-lg border border-line bg-white px-3 text-muted"><Search size={13}/><input className="w-full bg-transparent text-[11px] outline-none" placeholder="Search products" value={query} onChange={e => setQuery(e.target.value)}/></div><div className="flex items-center gap-2 text-[10px] text-muted"><span className="h-2 w-2 rounded-full bg-[#71f05f]"/>Selected products are available to your quote team</div></div><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="w-12 px-4">Use</th><th className="px-2">Product</th><th className="px-2">SKU</th><th className="px-2">Category</th><th className="px-2">Source</th><th className="px-4 text-right">Unit cost</th></tr></thead><tbody className="divide-y divide-line">{products.map(product => <tr key={product.id} className="h-[58px] hover:bg-[#fafafa]"><td className="px-4"><input type="checkbox" checked={product.selected} disabled={!canAdmin} onChange={e => onSelect(product.id, e.target.checked)} aria-label={`Select ${product.name}`}/></td><td className="px-2"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#eef2f8] text-[#183561]"><Package size={13}/></span><div><p className="text-[10px] font-medium">{product.name}</p><p className="mt-0.5 max-w-[350px] truncate text-[9px] text-muted">{product.description}</p></div></div></td><td className="px-2 font-mono text-[9px] text-muted">{product.sku || "—"}</td><td className="px-2 text-[10px] text-muted">{product.category}</td><td className="px-2"><StatusPill tone={product.source === "quickbooks" ? "blue" : "gray"}>{product.source === "quickbooks" ? "QuickBooks" : "Write-in"}</StatusPill></td><td className="px-4 text-right font-mono text-[10px]">{money(product.unitCost, product.currency)}</td></tr>)}{products.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No products in catalogue yet. Add a write-in product or connect QuickBooks.</td></tr>}</tbody></table></div></Card>
   </>;
 }
 
-function ContactsView({ state }: { state: WorkspaceState }) {
+function ContactsView({ state, canWrite, persistent, onSynced }: { state: WorkspaceState; canWrite: boolean; persistent: boolean; onSynced: () => Promise<void> }) {
   const [query, setQuery] = useState("");
-  const quoteContacts = state.quotations.map(quote => ({ name: quote.contact, email: quote.contactEmail, company: quote.customer, latest: quote.createdAt }));
-  const rows = [...new Map([...EXAMPLE_CONTACTS, ...quoteContacts].map(person => [person.email || person.name, person])).values()].filter(person => `${person.name} ${person.email} ${person.company}`.toLowerCase().includes(query.toLowerCase()));
-  return <><SectionHeader eyebrow="CUSTOMER RELATIONSHIPS" title="Contacts" description="People currently referenced by your opportunities and quotations."/><Card className="overflow-hidden"><div className="flex items-center gap-2 border-b border-line p-4"><Search size={14} className="text-muted"/><input className="w-full max-w-sm bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search contacts"/></div><div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left"><thead><tr className="h-10 border-b border-line bg-[#fafbfa] text-[9px] text-muted"><th className="px-5">Contact</th><th className="px-3">Company</th><th className="px-3">Email</th><th className="px-4">Related quotations</th></tr></thead><tbody className="divide-y divide-[#f0f1f2]">{rows.map(contact => <tr key={contact.email || contact.name} className="h-14"><td className="px-5"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#edf2ee] text-[#627b6d]"><UserRound size={13}/></span><span className="text-[10px] font-medium">{contact.name}</span></div></td><td className="px-3 text-[10px]">{contact.company}</td><td className="px-3 text-[10px] text-muted">{contact.email || "—"}</td><td className="px-4 text-[10px]">{state.quotations.filter(quote => quote.contact === contact.name).length}</td></tr>)}</tbody></table></div></Card><p className="mt-3 text-[9px] text-muted">Customer and contact selectors use the workspace's linked quotation records and illustrative starter contacts. The legacy CRM Contacts directory remains available through its original API.</p></>;
+  const [tab, setTab] = useState<"customers" | "contacts">("customers");
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState("");
+  const customerRows = state.customers.filter(customer => `${customer.name} ${customer.sharePointId ?? ""} ${customer.note ?? ""} ${customer.contacts.map(contact => `${contact.name} ${contact.email ?? ""} ${contact.position ?? ""}`).join(" ")}`.toLowerCase().includes(query.toLowerCase()));
+  const allContacts = [
+    ...state.customers.flatMap(customer => customer.contacts.map(contact => ({ ...contact, company: customer.name, customerId: customer.id }))),
+    ...state.quotations.map(quote => ({ name: quote.contact, email: quote.contactEmail, company: quote.customer, id: undefined, phone: quote.contactPhone, position: undefined, customerId: quote.opportunityId })),
+    ...state.opportunities.filter(opportunity => opportunity.contact || opportunity.contactEmail).map(opportunity => ({ name: opportunity.contact, email: opportunity.contactEmail, company: opportunity.company, id: undefined, phone: undefined, position: undefined, customerId: opportunity.customerId ?? opportunity.id })),
+  ].filter(contact => contact.name || contact.email);
+  const contactRows = [...new Map(allContacts.map(contact => [`${(contact.email || contact.name).trim().toLowerCase()}|${contact.company.trim().toLowerCase()}`, contact])).values()]
+    .filter(contact => `${contact.name} ${contact.email ?? ""} ${contact.company} ${contact.position ?? ""}`.toLowerCase().includes(query.toLowerCase()));
+  const syncCustomers = async () => {
+    setSyncing(true);
+    setSyncMessage("");
+    try {
+      const response = await fetch("/api/crm/customer-sync", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const result = await response.json().catch(() => ({})) as { count?: number; message?: string; error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to sync SharePoint customers.");
+      setSyncMessage(result.message || `${result.count ?? 0} customers synchronized.`);
+      await onSynced();
+    } catch (error) {
+      setSyncMessage(error instanceof Error ? error.message : "Unable to sync SharePoint customers.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+  return <>
+    <SectionHeader eyebrow="CUSTOMER RELATIONSHIPS" title="Companies & contacts" description="Live SharePoint customer accounts and their contacts." actions={<ActionButton variant="secondary" icon={RefreshCw} disabled={!canWrite || !persistent || syncing} onClick={() => void syncCustomers()}>{syncing ? "Syncing…" : "Sync SharePoint customers"}</ActionButton>}/>
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
+        <div className="flex gap-1 rounded-lg bg-[#f2f2f2] p-1"><button onClick={() => setTab("customers")} className={classNames("rounded-md px-3 py-1.5 text-[10px]", tab === "customers" ? "bg-white font-semibold text-[#183561] shadow-sm" : "text-muted")}>Companies <span className="ml-1 text-[9px]">{state.customers.length}</span></button><button onClick={() => setTab("contacts")} className={classNames("rounded-md px-3 py-1.5 text-[10px]", tab === "contacts" ? "bg-white font-semibold text-[#183561] shadow-sm" : "text-muted")}>Contacts <span className="ml-1 text-[9px]">{contactRows.length}</span></button></div>
+        <div className="flex h-9 w-full max-w-sm items-center gap-2 rounded-lg border border-line bg-white px-3 text-muted"><Search size={14}/><input className="w-full bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder={tab === "customers" ? "Search companies" : "Search contacts"}/></div>
+      </div>
+      {syncMessage && <p role="status" className="border-b border-line bg-[#ebfcc4]/50 px-4 py-2.5 text-[10px] font-medium text-[#183561]">{syncMessage}</p>}
+      {tab === "customers" ? <div className="overflow-x-auto"><table className="w-full min-w-[800px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-5">Company</th><th className="px-3">SharePoint ID</th><th className="px-3">Primary contact</th><th className="px-3">Business email</th><th className="px-3">Note</th><th className="px-4">Source</th></tr></thead><tbody className="divide-y divide-line">{customerRows.map(customer => { const contact = customer.contacts[0]; return <tr key={customer.id} className="h-14 hover:bg-[#fafafa]"><td className="px-5 text-[10px] font-semibold text-[#183561]">{customer.name}</td><td className="px-3 font-mono text-[9px] text-muted">{customer.sharePointId || "—"}</td><td className="px-3 text-[10px]">{contact?.name || "—"}{contact?.position && <span className="ml-1 text-[9px] text-muted">· {contact.position}</span>}</td><td className="px-3 text-[10px] text-muted">{contact?.email || "—"}</td><td className="max-w-[220px] truncate px-3 text-[9px] text-muted">{customer.note || "—"}</td><td className="px-4"><StatusPill tone={customer.source === "sharepoint" ? "green" : "gray"}>{customer.source === "sharepoint" ? "SharePoint" : "Manual"}</StatusPill></td></tr>; })}{customerRows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No matching companies. Use Sync SharePoint customers to load the latest directory.</td></tr>}</tbody></table></div>
+      : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-5">Contact</th><th className="px-3">Company</th><th className="px-3">Position</th><th className="px-3">Email</th><th className="px-3">Phone</th><th className="px-4">Related quotations</th></tr></thead><tbody className="divide-y divide-line">{contactRows.map((contact, index) => <tr key={`${contact.email || contact.name}-${contact.company}-${index}`} className="h-14 hover:bg-[#fafafa]"><td className="px-5"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#eef2f8] text-[#183561]"><UserRound size={13}/></span><span className="text-[10px] font-medium text-[#183561]">{contact.name || "Unnamed contact"}</span></div></td><td className="px-3 text-[10px]">{contact.company || "—"}</td><td className="px-3 text-[9px] text-muted">{contact.position || "—"}</td><td className="px-3 text-[10px] text-muted">{contact.email || "—"}</td><td className="px-3 text-[10px] text-muted">{contact.phone || "—"}</td><td className="px-4 text-[10px]">{state.quotations.filter(quote => quote.contact === contact.name || (!!contact.email && quote.contactEmail.toLowerCase() === contact.email.toLowerCase())).length}</td></tr>)}{contactRows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No contacts found.</td></tr>}</tbody></table></div>}
+    </Card>
+    <p className="mt-3 text-[9px] leading-4 text-muted">SharePoint sync loads the full customer snapshot through the configured Power Automate flow. Each successful sync replaces SharePoint-sourced records; unmatched email requests are assigned to “To Be Selected.”</p>
+  </>;
 }
 
-function IntegrationsView({ state, configured, onKeywords, notice, setNotice }: { state: WorkspaceState; configured: boolean; onKeywords: (keywords: string[]) => void; notice: string; setNotice: (message: string) => void }) {
+function IntegrationsView({ state, configured, isAdmin, onKeywords, notice, setNotice }: { state: WorkspaceState; configured: boolean; isAdmin: boolean; onKeywords: (keywords: string[]) => void; notice: string; setNotice: (message: string) => void }) {
   const [keywordText, setKeywordText] = useState(state.settings.outlookSubjectKeywords.join(", "));
   useEffect(() => setKeywordText(state.settings.outlookSubjectKeywords.join(", ")), [state.settings.outlookSubjectKeywords]);
   const endpoint = "/api/power-automate/outlook/opportunities";
-  const apiBase = typeof window === "undefined" ? "https://your-crm-domain" : window.location.origin;
-  return <><SectionHeader eyebrow="CONNECT YOUR TOOLS" title="Integrations" description="Bring your existing products and email workflows into the quote desk."/>
-    <div className="grid gap-4 xl:grid-cols-2"><IntegrationCard icon={Cloud} title="QuickBooks" badge="Setup required" description="Import QuickBooks products, SKUs, and cost data into a selectable catalogue." tone="amber"><div className="flex items-start gap-3 rounded-lg bg-[#faf8f1] p-3"><div className="mt-0.5 flex h-7 w-7 items-center justify-center rounded-md bg-white text-[#90794e]"><Package size={13}/></div><div><p className="text-[10px] font-medium">Catalogue preview available</p><p className="mt-1 text-[9px] leading-4 text-muted">The current product list demonstrates selection and quoting, but is not synced to a QuickBooks company.</p></div></div><button onClick={() => setNotice("QuickBooks is not connected. Configure an Intuit developer app and approve company access before syncing live products.")} className="mt-3 h-8 rounded-lg border border-line px-3 text-[10px] font-medium hover:bg-canvas">Connection requirements</button></IntegrationCard>
-      <IntegrationCard icon={Mail} title="Outlook · via Power Automate" badge={configured ? "API key configured" : "API key needed"} description="Use a Power Automate flow to watch new Outlook messages and create matching opportunities." tone={configured ? "green" : "amber"}><div className="space-y-3"><Field label="Create opportunity when subject contains"><input className={inputClass} value={keywordText} onChange={e => setKeywordText(e.target.value)} placeholder="quotation, quote request, pricing, rfq"/></Field><div className="flex items-center justify-between gap-2"><p className="text-[9px] text-muted">Separate phrases with commas. Matching happens on the server.</p><ActionButton variant="secondary" onClick={() => onKeywords(keywordText.split(",").map(item => item.trim()).filter(Boolean))}>Save filters</ActionButton></div><div className="rounded-lg border border-line bg-[#fafbfa] p-3"><p className="text-[9px] font-semibold uppercase tracking-[.1em] text-[#77827f]">Flow destination</p><code className="mt-2 block break-all text-[10px] text-[#315e53]">{apiBase}{endpoint}</code><p className="mt-2 text-[9px] text-muted">HTTP POST · Authorization: Bearer POWER_AUTOMATE_API_KEY</p></div></div></IntegrationCard>
+  const publishedCrmOrigin = "https://goodcrm-agzl2bq7.manus.space";
+  const isPreviewOrigin = typeof window !== "undefined" && (window.location.hostname.endsWith(".manus.computer") || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const apiBase = typeof window === "undefined" || isPreviewOrigin ? publishedCrmOrigin : window.location.origin;
+  const fullEndpoint = `${apiBase}${endpoint}`;
+  const exampleBody = JSON.stringify({
+    messageId: "<Message Id from the Outlook trigger>",
+    subject: "<Subject from the Outlook trigger>",
+    from: "<From from the Outlook trigger>",
+    receivedAt: "<Received Time from the Outlook trigger>",
+    bodyPreview: "<Body Preview from the Outlook trigger>",
+    customerName: "<optional customer/company name if extracted>",
+    contactName: "<optional contact name if extracted>",
+    contactEmail: "<optional contact/sender email>",
+    opportunityTitle: "<optional cleaned title; otherwise Subject is used>",
+    isFlagged: true,
+  }, null, 2);
+  const flowSetup = [
+    "Power Automate action: HTTP",
+    "Method: POST",
+    `URI: ${fullEndpoint}`,
+    "Headers:",
+    "  Content-Type: application/json",
+    "  Authorization: Bearer <paste the configured POWER_AUTOMATE_API_KEY securely>",
+    "Body (replace placeholders with Outlook trigger dynamic content):",
+    exampleBody,
+    "Before use: enable Secure Inputs/Outputs for the HTTP action and keep the bearer key in protected flow configuration. Never paste the key into the body or email fields.",
+  ].join("\n");
+  const copy = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice(`${label} copied to clipboard.`);
+    } catch {
+      setNotice("Clipboard access is unavailable in this browser. Copy the displayed value manually.");
+    }
+  };
+  return <><SectionHeader eyebrow="CONNECT YOUR TOOLS" title="Integrations" description="Connect email and product workflows to the quote desk."/>
+    <div className="grid gap-4 xl:grid-cols-2"><IntegrationCard icon={Cloud} title="QuickBooks" badge="Setup required" description="Import QuickBooks products, SKUs, and cost data into a selectable catalogue." tone="amber"><div className="flex items-start gap-3 rounded-lg bg-[#fdf3dc]/60 p-3"><div className="mt-0.5 flex h-7 w-7 items-center justify-center rounded-md bg-white text-[#8a6110]"><Package size={13}/></div><div><p className="text-[10px] font-semibold text-[#183561]">Ready for QuickBooks OAuth</p><p className="mt-1 text-[9px] leading-4 text-muted">Connect an Intuit developer app to synchronize your live QuickBooks items.</p></div></div><button onClick={() => setNotice("QuickBooks is not connected. Configure an Intuit developer app and approve company access before syncing live products.")} className="mt-3 h-8 rounded-lg border border-line px-3 text-[10px] font-medium text-[#183561] hover:bg-canvas">Connection requirements</button></IntegrationCard>
+      <IntegrationCard icon={Mail} title="Outlook · via Power Automate" badge={configured ? "API ready" : "API key needed"} description="Flag an Outlook email to create a CRM opportunity through an authenticated HTTP request." tone={configured ? "green" : "amber"}>
+        <div className="space-y-3">
+          <Field label="Subject filters for unflagged Outlook requests"><input disabled={!isAdmin} className={inputClass} value={keywordText} onChange={e => setKeywordText(e.target.value)} placeholder="quotation, quote request, pricing, rfq"/></Field>
+          <div className="flex items-center justify-between gap-2"><p className="text-[9px] text-muted">Flagged-message requests bypass these phrases. Other requests are matched on the server.</p><ActionButton variant="secondary" disabled={!isAdmin} onClick={() => onKeywords(keywordText.split(",").map(item => item.trim()).filter(Boolean))}>Save filters</ActionButton></div>
+          <div className="rounded-lg border border-line bg-[#f2f2f2]/60 p-3"><p className="text-[9px] font-semibold uppercase tracking-[.1em] text-[#5f6873]">CRM request URL</p><code className="mt-2 block break-all text-[10px] text-[#183561]">{fullEndpoint}</code><div className="mt-2 flex flex-wrap items-center gap-2"><span className="text-[9px] text-muted">POST · Bearer authentication required</span><ActionButton variant="secondary" icon={ClipboardList} onClick={() => void copy(fullEndpoint, "CRM endpoint")}>Copy URL</ActionButton></div></div>
+        </div>
+      </IntegrationCard>
     </div>
-    <Card className="mt-4 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eff3f1] text-[#658073]"><Zap size={16}/></span><div><h2 className="text-[12px] font-semibold">Power Automate REST API</h2><p className="mt-1 max-w-2xl text-[10px] leading-4 text-muted">Use the HTTP action after your Outlook trigger and subject condition. Requests are protected by the server-side API key and incoming messages are deduplicated by message ID.</p></div></div><StatusPill tone={configured ? "green" : "amber"}>{configured ? "Ready for API requests" : "Configure API key to activate"}</StatusPill></div><div className="mt-4 grid gap-3 lg:grid-cols-2"><ApiCard method="POST" route="/api/power-automate/outlook/opportunities" note="Filtered Outlook message → opportunity"/><ApiCard method="POST" route="/api/v1/opportunities" note="Create opportunity directly"/><ApiCard method="GET" route="/api/v1/opportunities" note="List opportunities"/><ApiCard method="GET" route="/api/power-automate/docs" note="Request and payload documentation"/></div><div className="mt-4 flex flex-wrap gap-3 border-t border-line pt-4"><Step number="1" title="Store your API key" text="Add POWER_AUTOMATE_API_KEY in project secrets."/><Step number="2" title="Create an Outlook flow" text="Trigger on new email, then pass message ID, subject, and sender."/><Step number="3" title="Test the action" text="Use the endpoint and Bearer header shown above."/></div></Card>
-    <div className="mt-4 flex gap-3 rounded-xl border border-[#e8ebee] bg-white p-4"><Globe2 size={15} className="mt-0.5 shrink-0 text-[#84918c]"/><p className="text-[9px] leading-4 text-muted">Direct Microsoft Graph or QuickBooks OAuth is not connected in this preview. The API bridge is ready for Power Automate once its protected key is configured; do not treat sample product rows as accounting data.</p></div>
+    {isAdmin ? <Card className="mt-4 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><Zap size={16}/></span><div><h2 className="text-[12px] font-semibold text-[#183561]">Connect a flagged-email flow</h2><p className="mt-1 max-w-2xl text-[10px] leading-4 text-muted">Power Automate watches the mailbox, then sends the flagged message to this CRM endpoint. Flagged messages create opportunities regardless of subject filters; repeat trigger deliveries are deduplicated by message ID. The CRM matches known SharePoint customers by customer name, contact email, or customer name found in the request text.</p></div></div><StatusPill tone={configured ? "green" : "amber"}>{configured ? "Endpoint enabled" : "API key required"}</StatusPill></div>
+      <div className="mt-4 grid gap-3 md:grid-cols-3"><Step number="1" title="Create the flow" text="In Power Automate, create an Automated cloud flow. Choose Office 365 Outlook → When an email is flagged (V3), then sign in and select the mailbox."/><Step number="2" title="Add an HTTP action" text="Set Method to POST and URI to the CRM request URL above. Set Content-Type to application/json."/><Step number="3" title="Authenticate and map fields" text="Set Authorization to Bearer followed by the project secret POWER_AUTOMATE_API_KEY. Map the Outlook trigger fields into the JSON below and set isFlagged to true."/></div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-[#eef2f8]/60 px-3 py-2.5"><p className="text-[9px] leading-4 text-muted">Copy the complete HTTP action checklist with the CRM URI, headers, and sample body. It includes a credential placeholder only; the secret is never copied from or shown by the CRM.</p><ActionButton variant="secondary" icon={ClipboardList} onClick={() => void copy(flowSetup, "HTTP action setup")}>Copy HTTP setup</ActionButton></div>
+      <div className="mt-4 grid gap-3 lg:grid-cols-2"><div className="rounded-lg border border-line bg-[#f2f2f2]/60 p-3"><div className="flex items-center justify-between gap-2"><p className="text-[9px] font-semibold uppercase tracking-[.1em] text-[#5f6873]">HTTP request body</p><ActionButton variant="secondary" icon={ClipboardList} onClick={() => void copy(exampleBody, "Request body example")}>Copy example</ActionButton></div><pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-[9px] leading-4 text-[#183561]">{exampleBody}</pre><p className="mt-2 text-[9px] leading-4 text-muted">Replace each angle-bracket value with its matching Outlook dynamic-content token; keep <code>isFlagged</code> set to <code>true</code>.</p></div><div className="rounded-lg border border-line bg-[#fafafa] p-3"><p className="text-[9px] font-semibold uppercase tracking-[.1em] text-[#0f4ba3]">Credential handling</p><p className="mt-2 text-[10px] leading-4 text-muted">The CRM never displays or copies the saved API key. Use the configured <code>POWER_AUTOMATE_API_KEY</code> project secret as the HTTP action Bearer token. Turn on Secure Inputs/Outputs for the HTTP action and never put the key in CRM notes, the request body, or email content.</p><a className="mt-2 inline-block text-[9px] font-medium text-[#0f4ba3] underline" href="https://learn.microsoft.com/en-us/connectors/office365/" target="_blank" rel="noreferrer">Microsoft Office 365 Outlook trigger reference</a></div></div>
+    </Card> : <div className="mt-4 rounded-lg border border-line bg-white p-4 text-[10px] text-muted">Workspace administrator access is required to configure the flagged-email flow or change Outlook subject filters.</div>}
+    <Card className="mt-4 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-[12px] font-semibold text-[#183561]">Power Automate API</h2><p className="mt-1 max-w-2xl text-[10px] leading-4 text-muted">The authenticated API receives flagged Outlook messages, deduplicates retries, and creates opportunities in this workspace. Customer records are synced from your SharePoint flow.</p></div><StatusPill tone={configured ? "green" : "amber"}>{configured ? "Ready for API requests" : "Configure API key to activate"}</StatusPill></div><div className="mt-4 grid gap-3 lg:grid-cols-2"><ApiCard method="POST" route="/api/power-automate/outlook/opportunities" note="Flagged Outlook message → opportunity"/><ApiCard method="POST" route="/api/v1/opportunities" note="Create opportunity directly"/><ApiCard method="POST" route="/api/power-automate/sharepoint/customers" note="Push SharePoint customer snapshot"/><ApiCard method="GET" route="/api/v1/customers" note="Read CRM customers and contacts"/><ApiCard method="GET" route="/api/v1/opportunities" note="List opportunities"/><ApiCard method="GET" route="/api/power-automate/docs" note="Request and payload documentation"/></div></Card>
     {notice && <div className="fixed bottom-5 right-5 z-40 max-w-sm rounded-xl border border-line bg-white p-4 shadow-xl"><div className="flex items-start gap-3"><p className="text-[11px] leading-5">{notice}</p><button onClick={() => setNotice("")} className="text-muted"><X size={14}/></button></div></div>}
   </>;
 }
 function IntegrationCard({ icon: Icon, title, badge, description, tone, children }: { icon: typeof Activity; title: string; badge: string; description: string; tone: "green" | "amber"; children: ReactNode }) {
-  return <Card className="p-5"><div className="flex items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#f1f4f2] text-[#658073]"><Icon size={16}/></span><div><h2 className="text-[12px] font-semibold">{title}</h2><p className="mt-1 max-w-sm text-[10px] leading-4 text-muted">{description}</p></div></div><StatusPill tone={tone}>{badge}</StatusPill></div><div className="mt-5">{children}</div></Card>;
+  return <Card className="p-5"><div className="flex items-start justify-between gap-3"><div className="flex items-start gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><Icon size={16}/></span><div><h2 className="text-[12px] font-semibold text-[#183561]">{title}</h2><p className="mt-1 max-w-sm text-[10px] leading-4 text-muted">{description}</p></div></div><StatusPill tone={tone}>{badge}</StatusPill></div><div className="mt-5">{children}</div></Card>;
 }
 function ApiCard({ method, route, note }: { method: string; route: string; note: string }) {
-  return <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white px-3 py-2.5"><span className={classNames("rounded px-1.5 py-1 font-mono text-[8px] font-bold", method === "GET" ? "bg-[#eef2f8] text-[#5d7596]" : "bg-[#eaf3ed] text-[#4c7a60]")}>{method}</span><code className="text-[9px] font-medium">{route}</code><span className="ml-auto text-[9px] text-muted">{note}</span></div>;
+  return <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white px-3 py-2.5"><span className={classNames("rounded px-1.5 py-1 font-mono text-[8px] font-bold", method === "GET" ? "bg-[#e8f0fe] text-[#0f4ba3]" : "bg-[#ebfcc4] text-[#183561]")}>{method}</span><code className="text-[9px] font-medium text-[#183561]">{route}</code><span className="ml-auto text-[9px] text-muted">{note}</span></div>;
 }
 function Step({ number, title, text }: { number: string; title: string; text: string }) {
-  return <div className="flex min-w-[180px] flex-1 gap-2.5"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#eaf2ee] text-[9px] font-semibold text-[#315e53]">{number}</span><div><p className="text-[9px] font-semibold">{title}</p><p className="mt-0.5 text-[9px] leading-4 text-muted">{text}</p></div></div>;
+  return <div className="flex min-w-[180px] flex-1 gap-2.5"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#183561] text-[9px] font-semibold text-[#71f05f]">{number}</span><div><p className="text-[9px] font-semibold text-[#183561]">{title}</p><p className="mt-0.5 text-[9px] leading-4 text-muted">{text}</p></div></div>;
 }
 
-function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, setMemberDraft, uploadLogo }: { state: WorkspaceState; isAdmin: boolean; tab: "workspace" | "documents" | "members"; setTab: (tab: "workspace" | "documents" | "members") => void; updateState: (updater: (state: WorkspaceState) => WorkspaceState) => void; memberDraft: string; setMemberDraft: (value: string) => void; uploadLogo: (event: ChangeEvent<HTMLInputElement>) => void }) {
+function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, setMemberDraft, uploadLogo, uploadBanner }: { state: WorkspaceState; isAdmin: boolean; tab: "workspace" | "documents" | "members"; setTab: (tab: "workspace" | "documents" | "members") => void; updateState: (updater: (state: WorkspaceState) => WorkspaceState) => void; memberDraft: string; setMemberDraft: (value: string) => void; uploadLogo: (event: ChangeEvent<HTMLInputElement>) => void; uploadBanner: (event: ChangeEvent<HTMLInputElement>) => void }) {
+  const [docSubTab, setDocSubTab] = useState<"quotation" | "delivery">("quotation");
+  const [provisionBusyEmail, setProvisionBusyEmail] = useState<string | null>(null);
+  const [provisionResult, setProvisionResult] = useState<{ email: string; temporaryPassword: string; created: boolean } | null>(null);
+  const [provisionError, setProvisionError] = useState("");
+  const [copiedPw, setCopiedPw] = useState(false);
+
+  const applyHighTechQuoteTemplate = () => updateState(current => ({
+    ...current,
+    settings: {
+      ...current.settings,
+      quoteLayout: JSON.parse(JSON.stringify(HIGH_TECH_GROUP_QUOTE_LAYOUT)) as QuoteLayoutElement[],
+      quoteAccentColor: "#183561",
+      quoteFontFamily: "Manrope",
+      quoteFontSize: 8.5,
+      quoteDocumentHeading: "CUSTOMER QUOTATION",
+      quoteTechnicalHeading: "TECHNICAL QUOTATION",
+    },
+  }));
+
+  const applyHighTechDeliveryTemplate = () => updateState(current => ({
+    ...current,
+    settings: {
+      ...current.settings,
+      deliveryLayout: JSON.parse(JSON.stringify(HIGH_TECH_GROUP_DELIVERY_LAYOUT)) as QuoteLayoutElement[],
+      deliveryDocumentHeading: "DELIVERY / TRANSPORT REQUEST",
+    },
+  }));
+
+  const copyQuoteLayoutToDelivery = () => updateState(current => ({
+    ...current,
+    settings: {
+      ...current.settings,
+      deliveryLayout: deriveDeliveryLayoutFromQuotation(current.settings.quoteLayout),
+      deliveryHeaderHeight: current.settings.quoteHeaderHeight,
+      deliveryFooterHeight: current.settings.quoteFooterHeight,
+    },
+  }));
+
   const fields = state.settings.exportFields;
   const updateExport = (patch: Partial<typeof fields>) => updateState(current => ({ ...current, settings: { ...current.settings, exportFields: { ...current.settings.exportFields, ...patch } } }));
   const toggleField = (key: keyof Omit<typeof fields, "mapping">) => updateExport({ [key]: !fields[key] } as Partial<typeof fields>);
+
+  const provisionMemberPassword = async (email: string, name: string, role: "Admin" | "Editor" | "Viewer") => {
+    setProvisionBusyEmail(email);
+    setProvisionError("");
+    setProvisionResult(null);
+    setCopiedPw(false);
+    try {
+      const response = await fetch("/api/crm/admin/members/provision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ email, name, role }),
+      });
+      const payload = await response.json().catch(() => ({})) as { ok?: boolean; created?: boolean; email?: string; temporaryPassword?: string; error?: string };
+      if (!response.ok || !payload.temporaryPassword) {
+        setProvisionError(payload.error || "Unable to create or reset this user's password.");
+        return;
+      }
+      setProvisionResult({ email: payload.email || email, temporaryPassword: payload.temporaryPassword, created: Boolean(payload.created) });
+    } catch {
+      setProvisionError("Unable to reach the password provisioning endpoint.");
+    } finally {
+      setProvisionBusyEmail(null);
+    }
+  };
+
   const addMember = (event: FormEvent) => {
     event.preventDefault();
     const email = memberDraft.trim().toLowerCase();
     if (!email || state.members.some(member => member.email.toLowerCase() === email)) return;
-    updateState(current => ({ ...current, members: [...current.members, { id: newId(), name: email.split("@")[0], email, role: "Editor", status: "Invited" }] }));
+    const name = email.split("@")[0];
+    updateState(current => ({ ...current, members: [...current.members, { id: newId(), name, email, role: "Editor", status: "Active" }] }));
     setMemberDraft("");
+    void provisionMemberPassword(email, name, "Editor");
   };
-  return <><SectionHeader eyebrow="WORKSPACE CONTROL" title="Settings" description="Manage your CRM identity, team access, and quotation output."/><div className="mb-5 flex gap-1 border-b border-line">{([{id:"workspace",label:"Workspace",icon:Settings2},{id:"documents",label:"Quote documents",icon:FileText},{id:"members",label:"Members",icon:Users}] as const).map(item => {const Icon=item.icon;return <button key={item.id} onClick={() => setTab(item.id)} className={classNames("flex items-center gap-2 border-b-2 px-3 py-2.5 text-[10px]",tab===item.id?"border-[#315e53] font-semibold text-[#315e53]":"border-transparent text-muted hover:text-ink")}><Icon size={13}/>{item.label}</button>;})}</div>
-    {tab === "workspace" && <div className="grid gap-4 xl:grid-cols-[1fr_320px]"><Card className="p-5"><div className="mb-5"><h2 className="text-[12px] font-semibold">Workspace identity</h2><p className="mt-1 text-[10px] text-muted">The workspace name appears across the app and generated quote documents.</p></div><div className="max-w-xl space-y-4"><Field label="Workspace name"><input disabled={!isAdmin} className={inputClass} value={state.settings.workspaceName} maxLength={120} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, workspaceName: e.target.value } }))}/></Field><Field label="Base currency"><select disabled={!isAdmin} className={selectClass} value={state.settings.baseCurrency} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, baseCurrency: e.target.value as CurrencyCode } }))}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field><div className="rounded-lg bg-[#f8faf8] p-3 text-[9px] leading-4 text-muted">Admins can update the workspace label. Quotes retain their own currency and saved FX rates; changing this default does not reprice existing documents.</div></div></Card><Card className="p-5"><div className="flex items-center gap-2"><ShieldCheck size={15} className="text-[#678675]"/><h2 className="text-[11px] font-semibold">Access and data</h2></div><div className="mt-4 space-y-3"><SettingInfo label="Your access" value={isAdmin?"Workspace admin":"Team member"}/><SettingInfo label="Sign-in" value="Manus OAuth"/><SettingInfo label="Database" value="Shared managed workspace"/><div className="rounded-lg border border-[#f0e5ce] bg-[#fcf8ef] p-3 text-[9px] leading-4 text-[#8b784d]">Before adding real customer information, restrict the website's deployment visibility or add appropriate team-level access.</div></div></Card></div>}
-    {tab === "documents" && <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]"><Card className="p-5"><div className="mb-5"><h2 className="text-[12px] font-semibold">Quotation design</h2><p className="mt-1 text-[10px] text-muted">Tune the fields and labels included in generated XLSX and PDF files.</p></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Default design"><select disabled={!isAdmin} className={selectClass} value={state.settings.defaultDesign} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, defaultDesign: e.target.value as WorkspaceState["settings"]["defaultDesign"] } }))}><option>Slate</option><option>Paper</option><option>Bold</option></select></Field><Field label="Logo · PNG or JPG, max 1 MB"><input disabled={!isAdmin} type="file" accept="image/png,image/jpeg" onChange={uploadLogo} className="block w-full text-[10px] file:mr-2 file:rounded-md file:border-0 file:bg-[#eff4f1] file:px-2.5 file:py-2 file:text-[10px] file:font-medium file:text-[#315e53]"/></Field></div>{state.settings.quoteLogoDataUrl && <div className="mt-3 flex items-center gap-3 rounded-lg border border-line p-3"><img src={state.settings.quoteLogoDataUrl} alt="Quote logo" className="h-10 max-w-[110px] object-contain"/><span className="text-[9px] text-muted">Logo added to the PDF header.</span><button disabled={!isAdmin} onClick={() => updateState(current => ({ ...current, settings: { ...current.settings, quoteLogoDataUrl: "" } }))} className="ml-auto text-[9px] text-red-600">Remove</button></div>}<div className="mt-5 border-t border-line pt-4"><p className="mb-3 text-[10px] font-semibold">Show or hide fields</p><div className="grid gap-y-3 sm:grid-cols-2">{([{key:"showBillTo",label:"Bill To address"},{key:"showShipTo",label:"Ship To address"},{key:"showSku",label:"SKU"},{key:"showUnitCost",label:"Unit cost"},{key:"showMarkup",label:"Markup percent"},{key:"showTax",label:"Tax and tax rate"},{key:"showFxRate",label:"Exchange rate"}] as const).map(item => <label key={item.key} className="flex items-center gap-2 text-[10px] text-[#59656b]"><input disabled={!isAdmin} type="checkbox" checked={fields[item.key]} onChange={() => toggleField(item.key)}/>{item.label}</label>)}</div></div></Card><Card className="p-5"><h2 className="text-[12px] font-semibold">Field mapping</h2><p className="mt-1 text-[10px] text-muted">Choose labels for item columns in the exported workbook and PDF.</p><div className="mt-5 space-y-3">{(Object.keys(fields.mapping) as Array<keyof typeof fields.mapping>).map(key => <Field key={key} label={key}><input disabled={!isAdmin} className={inputClass} value={fields.mapping[key]} onChange={e => updateExport({ mapping: { ...fields.mapping, [key]: e.target.value } })}/></Field>)}</div><div className="mt-5 rounded-lg bg-[#f8faf8] p-3 text-[9px] leading-4 text-muted">The XLSX contains a quotation summary sheet and a separate line-items sheet. PDF exports include a styled document layout and calculated totals.</div></Card></div>}
-    {tab === "members" && <div className="grid gap-4 xl:grid-cols-[1fr_320px]"><Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-line p-4"><div><h2 className="text-[12px] font-semibold">Workspace members</h2><p className="mt-1 text-[10px] text-muted">Allow teammates to work on shared opportunities and quotes.</p></div><StatusPill>{state.members.length} listed</StatusPill></div><div className="divide-y divide-[#f0f1f2]">{state.members.map(member => <div key={member.id} className="flex flex-wrap items-center gap-3 px-4 py-3"><div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#edf2ee] text-[#678173]"><UserRound size={14}/></div><div className="min-w-0 flex-1"><p className="text-[10px] font-medium">{member.name || member.email}</p><p className="mt-0.5 truncate text-[9px] text-muted">{member.email || "Team member"}</p></div>{isAdmin ? <select className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.role} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, role: e.target.value as typeof item.role } : item) }))}><option>Admin</option><option>Editor</option><option>Viewer</option></select> : <StatusPill>{member.role}</StatusPill>}<select disabled={!isAdmin} className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.status} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, status: e.target.value as typeof item.status } : item) }))}><option>Active</option><option>Invited</option></select>{isAdmin && <button onClick={() => updateState(current => ({ ...current, members: current.members.filter(item => item.id !== member.id) }))} className="rounded p-1 text-muted hover:bg-red-50 hover:text-red-600" title="Remove member"><X size={13}/></button>}</div>)}</div><form onSubmit={addMember} className="flex gap-2 border-t border-line bg-[#fcfdfc] p-4"><input disabled={!isAdmin} type="email" required className={inputClass} placeholder="teammate@company.com" value={memberDraft} onChange={e => setMemberDraft(e.target.value)}/><button disabled={!isAdmin} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#315e53] px-3 text-[10px] font-medium text-white disabled:opacity-40"><Plus size={12}/>Add member</button></form></Card><Card className="p-5"><div className="flex items-center gap-2"><Users size={15} className="text-[#718b7d]"/><h2 className="text-[11px] font-semibold">Role access</h2></div><div className="mt-4 space-y-3"><RoleInfo role="Admin" detail="Manage workspace name, members, products, export design, and all CRM records."/><RoleInfo role="Editor" detail="Create and update opportunities, quotations, products-in-quotes, and timeline activity."/><RoleInfo role="Viewer" detail="Browse opportunities and quotations without changing shared records."/></div><p className="mt-4 border-t border-line pt-3 text-[9px] leading-4 text-muted">Teammates need access to this Manus project and must sign in with the invited email before workspace permissions apply.</p></Card></div>}
+
+  return <>
+    <SectionHeader eyebrow="WORKSPACE CONTROL" title="Settings" description="Manage High Tech Group identity, document layouts, supplier contact info, and team login credentials."/>
+    <div className="mb-5 flex gap-1 border-b border-line">
+      {([{ id: "workspace", label: "Workspace", icon: Settings2 }, { id: "documents", label: "Documents & Delivery", icon: FileText }, { id: "members", label: "Members & Passwords", icon: Users }] as const).map(item => {
+        const Icon = item.icon;
+        return <button key={item.id} onClick={() => setTab(item.id)} className={classNames("flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-[11px]", tab === item.id ? "border-[#183561] font-semibold text-[#183561]" : "border-transparent text-muted hover:text-[#183561]")}><Icon size={13}/>{item.label}</button>;
+      })}
+    </div>
+
+    {tab === "workspace" && <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
+      <Card className="p-5"><div className="mb-5"><h2 className="text-[12px] font-semibold text-[#183561]">Workspace identity</h2><p className="mt-1 text-[10px] text-muted">The workspace name appears across the app and generated quote/delivery documents.</p></div>
+        <div className="max-w-xl space-y-4">
+          <Field label="Workspace name"><input disabled={!isAdmin} className={inputClass} value={state.settings.workspaceName} maxLength={120} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, workspaceName: e.target.value } }))}/></Field>
+          <Field label="Base currency"><select disabled={!isAdmin} className={selectClass} value={state.settings.baseCurrency} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, baseCurrency: e.target.value as CurrencyCode } }))}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></Field>
+          <div className="border-t border-line pt-4"><h3 className="text-[11px] font-semibold text-[#183561]">Quotation numbering</h3><p className="mt-1 text-[9px] leading-4 text-muted">New quotations use the next available number. Existing numbers are kept as-is and can be edited on each quotation.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="Prefix"><input disabled={!isAdmin} maxLength={32} className={inputClass} value={state.settings.quoteNumbering.prefix} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteNumbering: { ...current.settings.quoteNumbering, prefix: e.target.value } } }))}/></Field>
+              <Field label="Year"><input disabled={!isAdmin} type="number" min="2000" max="9999" className={inputClass} value={state.settings.quoteNumbering.year} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteNumbering: { ...current.settings.quoteNumbering, year: e.target.value } } }))}/></Field>
+              <Field label="Next sequence number"><input disabled={!isAdmin} type="number" min="1" step="1" className={inputClass} value={state.settings.quoteNumbering.nextSequence} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteNumbering: { ...current.settings.quoteNumbering, nextSequence: Math.max(1, Math.floor(Number(e.target.value) || 1)) } } }))}/></Field>
+              <Field label="Sequence digits"><input disabled={!isAdmin} type="number" min="1" max="8" step="1" className={inputClass} value={state.settings.quoteNumbering.padding} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteNumbering: { ...current.settings.quoteNumbering, padding: Math.max(1, Math.min(8, Math.floor(Number(e.target.value) || 3))) } } }))}/></Field>
+            </div>
+            <p className="mt-2 text-[9px] text-muted">Next number: <span className="font-mono font-semibold text-[#183561]">{nextAvailableQuotationNumber(state.quotations, state.settings.quoteNumbering).number}</span></p>
+          </div>
+        </div>
+      </Card>
+      <Card className="p-5">
+        <div className="flex items-center gap-2"><ShieldCheck size={15} className="text-[#0f4ba3]"/><h2 className="text-[11px] font-semibold text-[#183561]">Access and security</h2></div>
+        <div className="mt-4 space-y-3">
+          <SettingInfo label="Your access" value={isAdmin ? "Workspace admin" : "Team member"}/>
+          <SettingInfo label="Sign-in" value="Email + Password (Better Auth)"/>
+          <SettingInfo label="Concurrent devices" value="Max 2 per user"/>
+          <SettingInfo label="Idle timeout" value="5 hours inactivity"/>
+          <SettingInfo label="Database" value="Shared managed MySQL"/>
+          <div className="rounded-lg border border-line bg-[#eef2f8]/60 p-3 text-[9px] leading-4 text-[#183561]">Unauthenticated visitors see only the sign-in screen. Manage member credentials and reset temporary passwords under Settings → Members &amp; Passwords.</div>
+        </div>
+      </Card>
+    </div>}
+
+    {tab === "documents" && <div className="space-y-4">
+      <Card className="p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[12px] font-semibold text-[#183561]">Supplier &amp; company contact information (all documents)</h2>
+            <p className="mt-0.5 text-[10px] text-muted">Displayed on generated PDF quotations, technical proposals, delivery requests, Excel quotations, and purchase orders.</p>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Supplier / company name"><input disabled={!isAdmin} className={inputClass} value={state.settings.documentSupplierName} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, documentSupplierName: e.target.value } }))} placeholder="High Tech Group"/></Field>
+          <Field label="Contact person name"><input disabled={!isAdmin} className={inputClass} value={state.settings.documentContactName} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, documentContactName: e.target.value } }))} placeholder="e.g. Sales Team or user name"/></Field>
+          <Field label="Contact phone number"><input disabled={!isAdmin} className={inputClass} value={state.settings.documentContactPhone} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, documentContactPhone: e.target.value } }))} placeholder="+964 750 000 0000"/></Field>
+          <Field label="Contact email"><input disabled={!isAdmin} type="email" className={inputClass} value={state.settings.documentContactEmail} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, documentContactEmail: e.target.value } }))} placeholder="sales@hightech.iq"/></Field>
+        </div>
+      </Card>
+
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={() => setDocSubTab("quotation")} className={classNames("inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-[11px] font-semibold transition", docSubTab === "quotation" ? "border-[#183561] bg-[#183561] text-white" : "border-line bg-white text-[#183561] hover:bg-[#f2f2f2]")}><FileText size={13}/>Quotation layout &amp; options</button>
+        <button type="button" onClick={() => setDocSubTab("delivery")} className={classNames("inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-[11px] font-semibold transition", docSubTab === "delivery" ? "border-[#183561] bg-[#183561] text-white" : "border-line bg-white text-[#183561] hover:bg-[#f2f2f2]")}><Truck size={13}/>Delivery note layout &amp; options</button>
+      </div>
+
+      {docSubTab === "quotation" ? (
+        <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]">
+          <div className="xl:col-span-2">
+            <RdlQuotationDesigner
+              mode="quotation"
+              elements={state.settings.quoteLayout}
+              orientation={state.settings.quotePdfOrientation}
+              headerHeight={state.settings.quoteHeaderHeight}
+              footerHeight={state.settings.quoteFooterHeight}
+              onBandHeightsChangeAction={(quoteHeaderHeight, quoteFooterHeight) => updateState(current => ({ ...current, settings: { ...current.settings, quoteHeaderHeight, quoteFooterHeight } }))}
+              disabled={!isAdmin}
+              onChangeAction={quoteLayout => updateState(current => ({ ...current, settings: { ...current.settings, quoteLayout } }))}
+              onApplyHighTechTemplateAction={applyHighTechQuoteTemplate}
+            />
+          </div>
+          <Card className="space-y-5 p-5">
+            <div><h2 className="text-[12px] font-semibold text-[#183561]">Quotation data and document options</h2><p className="mt-1 text-[10px] text-muted">Place and style PDF content in the freeform canvas above. These controls manage document metadata and spreadsheet defaults.</p></div>
+            <div className="grid gap-3 sm:grid-cols-2"><Field label="PDF page orientation"><select disabled={!isAdmin} className={selectClass} value={state.settings.quotePdfOrientation} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quotePdfOrientation: e.target.value as WorkspaceState["settings"]["quotePdfOrientation"] } }))}><option value="auto">Auto-fit columns</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></Field></div>
+            <label className="flex items-center gap-2 text-[10px] text-[#3b4754]"><input disabled={!isAdmin} type="checkbox" checked={state.settings.showPaymentDetails} onChange={event => updateState(current => ({ ...current, settings: { ...current.settings, showPaymentDetails: event.target.checked } }))}/>Show payment details and terms in commercial quotations</label>
+            <div className="space-y-3 border-t border-line pt-4">
+              <div><p className="text-[10px] font-semibold text-[#183561]">Document wording</p></div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Commercial PDF heading"><input disabled={!isAdmin} className={inputClass} value={state.settings.quoteDocumentHeading} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteDocumentHeading: e.target.value } }))}/></Field>
+                <Field label="Technical PDF heading"><input disabled={!isAdmin} className={inputClass} value={state.settings.quoteTechnicalHeading} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteTechnicalHeading: e.target.value } }))}/></Field>
+                <Field label="Authorized person label"><input disabled={!isAdmin} className={inputClass} value={state.settings.quoteAuthorizedPersonLabel} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteAuthorizedPersonLabel: e.target.value } }))}/></Field>
+                <Field label="Signature label"><input disabled={!isAdmin} className={inputClass} value={state.settings.quoteSignatureLabel} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteSignatureLabel: e.target.value } }))}/></Field>
+                <Field label="Commercial PDF footer note"><textarea disabled={!isAdmin} className={textAreaClass} value={state.settings.quoteFooterText} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quoteFooterText: e.target.value } }))}/></Field>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2"><Field label="Logo image · PNG/JPG, max 1 MB"><input disabled={!isAdmin} type="file" accept="image/png,image/jpeg" onChange={uploadLogo} className="block w-full text-[10px] file:mr-2 file:rounded-md file:border-0 file:bg-[#eef2f8] file:px-2.5 file:py-2 file:text-[10px] file:font-medium file:text-[#183561]"/></Field><Field label="Document banner image · PNG/JPG, max 1 MB"><input disabled={!isAdmin} type="file" accept="image/png,image/jpeg" onChange={uploadBanner} className="block w-full text-[10px] file:mr-2 file:rounded-md file:border-0 file:bg-[#eef2f8] file:px-2.5 file:py-2 file:text-[10px] file:font-medium file:text-[#183561]"/></Field></div>
+            {(state.settings.quoteLogoDataUrl || state.settings.quoteBannerDataUrl) && <div className="flex flex-wrap gap-4 rounded-lg border border-line p-3">{state.settings.quoteLogoDataUrl && <div className="flex items-center gap-2"><img src={state.settings.quoteLogoDataUrl} alt="Quotation logo preview" className="h-10 max-w-[110px] object-contain"/><span className="text-[9px] text-muted">PDF logo</span><button disabled={!isAdmin} onClick={() => updateState(current => ({ ...current, settings: { ...current.settings, quoteLogoDataUrl: "" } }))} className="text-[9px] text-[#d84a4a]">Remove</button></div>}{state.settings.quoteBannerDataUrl && <div className="flex items-center gap-2"><img src={state.settings.quoteBannerDataUrl} alt="Quotation banner preview" className="h-10 max-w-[170px] object-cover"/><span className="text-[9px] text-muted">PDF banner</span><button disabled={!isAdmin} onClick={() => updateState(current => ({ ...current, settings: { ...current.settings, quoteBannerDataUrl: "" } }))} className="text-[9px] text-[#d84a4a]">Remove</button></div>}</div>}
+            <div className="border-t border-line pt-4"><p className="mb-3 text-[10px] font-semibold text-[#183561]">Show or hide quotation fields (Excel)</p>{[
+              { title: "Quote details", fields: [{key:"showQuoteNumber",label:"Quotation number"},{key:"showTitle",label:"Title"},{key:"showCustomer",label:"Customer"},{key:"showContact",label:"Contact name"},{key:"showContactEmail",label:"Contact email"},{key:"showContactPhone",label:"Contact phone"},{key:"showOwner",label:"Prepared by / owner"},{key:"showStatus",label:"Status"},{key:"showValidUntil",label:"Valid until"},{key:"showCurrency",label:"Currency"},{key:"showBillTo",label:"Bill To address"},{key:"showShipTo",label:"Ship To address"},{key:"showFxRate",label:"Exchange rate"}] },
+              { title: "Item table columns", fields: [{key:"showSku",label:"SKU"},{key:"showDescription",label:"Description"},{key:"showQuantity",label:"Quantity"},{key:"showUnitCost",label:"Unit cost"},{key:"showMarkup",label:"Markup %"},{key:"showDiscount",label:"Discount %"},{key:"showShippingCost",label:"Shipping cost"},{key:"showTax",label:"Tax rate and amount"},{key:"showWarranty",label:"Warranty"},{key:"showAvailability",label:"Availability"},{key:"showSupplier",label:"Supplier information"},{key:"showQuantityToShip",label:"Quantity to ship"},{key:"showQuantityShipped",label:"Quantity shipped"},{key:"showQuantityInvoiced",label:"Quantity invoiced"}] },
+              { title: "Totals", fields: [{key:"showCostSubtotal",label:"Cost subtotal"},{key:"showMarkupAmount",label:"Markup amount"},{key:"showSubtotal",label:"Subtotal"},{key:"showTaxTotal",label:"Tax total"},{key:"showGrandTotal",label:"Grand total"}] },
+            ].map(group => <div key={group.title} className="mb-4"><p className="mb-2 text-[9px] font-semibold text-[#0f4ba3]">{group.title}</p><div className="grid gap-y-2 sm:grid-cols-2">{group.fields.map(item => <label key={item.key} className="flex items-center gap-2 text-[10px] text-[#3b4754]"><input disabled={!isAdmin} type="checkbox" checked={fields[item.key as keyof Omit<typeof fields, "mapping">]} onChange={() => toggleField(item.key as keyof Omit<typeof fields, "mapping">)}/>{item.label}</label>)}</div></div>)}</div>
+          </Card>
+          <div className="space-y-4"><Card className="p-5"><h2 className="text-[12px] font-semibold text-[#183561]">Rename table headers (Excel)</h2><p className="mt-1 text-[10px] text-muted">These labels are used for visible line-item columns in the quotation Excel exports.</p><div className="mt-4 grid gap-3 sm:grid-cols-2">{(Object.keys(fields.mapping) as Array<keyof typeof fields.mapping>).map(key => <Field key={key} label={key}><input disabled={!isAdmin} className={inputClass} value={fields.mapping[key]} onChange={e => updateExport({ mapping: { ...fields.mapping, [key]: e.target.value } })}/></Field>)}</div></Card></div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <RdlQuotationDesigner
+            mode="delivery"
+            elements={state.settings.deliveryLayout}
+            orientation={state.settings.deliveryPdfOrientation}
+            headerHeight={state.settings.deliveryHeaderHeight}
+            footerHeight={state.settings.deliveryFooterHeight}
+            onBandHeightsChangeAction={(deliveryHeaderHeight, deliveryFooterHeight) => updateState(current => ({ ...current, settings: { ...current.settings, deliveryHeaderHeight, deliveryFooterHeight } }))}
+            disabled={!isAdmin}
+            onChangeAction={deliveryLayout => updateState(current => ({ ...current, settings: { ...current.settings, deliveryLayout } }))}
+            onApplyHighTechTemplateAction={applyHighTechDeliveryTemplate}
+            onCopyFromQuotationAction={copyQuoteLayoutToDelivery}
+          />
+          <Card className="space-y-4 p-5">
+            <div>
+              <h2 className="text-[12px] font-semibold text-[#183561]">Delivery note document options</h2>
+              <p className="mt-1 text-[10px] text-muted">Customize the heading and page orientation for generated delivery / transport request PDFs. Pricing columns and totals are automatically excluded.</p>
+            </div>
+            <div className="grid max-w-2xl gap-3 sm:grid-cols-2">
+              <Field label="Delivery PDF heading"><input disabled={!isAdmin} className={inputClass} value={state.settings.deliveryDocumentHeading} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, deliveryDocumentHeading: e.target.value } }))}/></Field>
+              <Field label="Delivery PDF page orientation">
+                <select disabled={!isAdmin} className={selectClass} value={state.settings.deliveryPdfOrientation} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, deliveryPdfOrientation: e.target.value as WorkspaceState["settings"]["deliveryPdfOrientation"] } }))}>
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                  <option value="auto">Auto-fit columns</option>
+                </select>
+              </Field>
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>}
+
+    {tab === "members" && <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
+      <Card className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-line p-4">
+          <div><h2 className="text-[12px] font-semibold text-[#183561]">Workspace members</h2><p className="mt-1 text-[10px] text-muted">Manage active High Tech Group users and generate or reset their temporary sign-in passwords.</p></div>
+          <StatusPill tone="blue">{state.members.length} listed</StatusPill>
+        </div>
+        {provisionError && <div role="alert" className="border-b border-line bg-[#fbe9e9] px-4 py-3 text-[11px] font-medium text-[#b33232]">{provisionError}</div>}
+        {provisionResult && (
+          <div role="status" className="border-b border-line bg-[#ebfcc4]/70 px-4 py-3 text-[11px] text-[#183561]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold">{provisionResult.created ? "Account created" : "Temporary password reset"} for {provisionResult.email}</p>
+                <p className="mt-1 text-[10px]">Temporary password (forced change on next sign-in): <code className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-[#183561]">{provisionResult.temporaryPassword}</code></p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => { void navigator.clipboard.writeText(provisionResult.temporaryPassword); setCopiedPw(true); }} className="inline-flex h-7 items-center gap-1 rounded-md bg-[#183561] px-2.5 text-[10px] font-medium text-white"><Copy size={11}/>{copiedPw ? "Copied" : "Copy password"}</button>
+                <button type="button" onClick={() => setProvisionResult(null)} className="text-[#183561]"><X size={14}/></button>
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="divide-y divide-line">
+          {state.members.map(member => (
+            <div key={member.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#eef2f8] text-[#183561]"><UserRound size={14}/></div>
+              <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-[#183561]">{member.name || member.email}</p><p className="mt-0.5 truncate text-[9px] text-muted">{member.email || "Team member"}</p></div>
+              {isAdmin ? <select className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.role} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, role: e.target.value as typeof item.role } : item) }))}><option>Admin</option><option>Editor</option><option>Viewer</option></select> : <StatusPill>{member.role}</StatusPill>}
+              <select disabled={!isAdmin} className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.status} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, status: e.target.value as typeof item.status } : item) }))}><option>Active</option><option>Invited</option></select>
+              {isAdmin && (
+                <button type="button" disabled={provisionBusyEmail === member.email} onClick={() => void provisionMemberPassword(member.email, member.name, member.role)} className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-[9px] font-medium text-[#183561] hover:bg-[#eef2f8] disabled:opacity-40">
+                  <KeyRound size={11}/>{provisionBusyEmail === member.email ? "Working…" : "Reset password"}
+                </button>
+              )}
+              {isAdmin && <button onClick={() => updateState(current => ({ ...current, members: current.members.filter(item => item.id !== member.id) }))} className="rounded p-1 text-muted hover:bg-[#fbe9e9] hover:text-[#d84a4a]" title="Remove member"><X size={13}/></button>}
+            </div>
+          ))}
+        </div>
+        <form onSubmit={addMember} className="flex gap-2 border-t border-line bg-[#fafafa] p-4">
+          <input disabled={!isAdmin} type="email" required className={inputClass} placeholder="teammate@hightech.iq" value={memberDraft} onChange={e => setMemberDraft(e.target.value)}/>
+          <button disabled={!isAdmin} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#183561] px-3 text-[10px] font-medium text-white hover:bg-[#0f4ba3] disabled:opacity-40"><Plus size={12}/>Add &amp; create password</button>
+        </form>
+      </Card>
+      <Card className="p-5">
+        <div className="flex items-center gap-2"><Users size={15} className="text-[#0f4ba3]"/><h2 className="text-[11px] font-semibold text-[#183561]">Role access &amp; sign-in policy</h2></div>
+        <div className="mt-4 space-y-3">
+          <RoleInfo role="Admin" detail="Manage workspace name, members & temporary passwords, products, document layouts, and all CRM records."/>
+          <RoleInfo role="Editor" detail="Create and update opportunities, quotations, delivery requests, products-in-quotes, and timeline activity."/>
+          <RoleInfo role="Viewer" detail="Browse opportunities, quotations, and SharePoint accounts without changing shared records."/>
+        </div>
+        <p className="mt-4 border-t border-line pt-3 text-[9px] leading-4 text-muted">Each account uses Email + Password sign-in (Better Auth), requires a password change on first login, allows up to 2 concurrent devices, and automatically expires after 5 hours of inactivity.</p>
+      </Card>
+    </div>}
   </>;
 }
-function SettingInfo({ label, value }: { label: string; value: string }) { return <div className="flex items-center justify-between gap-3"><span className="text-[9px] text-muted">{label}</span><span className="text-right text-[9px] font-medium">{value}</span></div>; }
-function RoleInfo({ role, detail }: { role: string; detail: string }) { return <div className="rounded-lg bg-[#fafbfa] p-3"><div className="flex items-center justify-between"><p className="text-[10px] font-semibold">{role}</p><ChevronRight size={12} className="text-muted"/></div><p className="mt-1 text-[9px] leading-4 text-muted">{detail}</p></div>; }
+function SettingInfo({ label, value }: { label: string; value: string }) { return <div className="flex items-center justify-between gap-3"><span className="text-[9px] text-muted">{label}</span><span className="text-right text-[9px] font-semibold text-[#183561]">{value}</span></div>; }
+function RoleInfo({ role, detail }: { role: string; detail: string }) { return <div className="rounded-lg bg-[#f2f2f2]/70 p-3"><div className="flex items-center justify-between"><p className="text-[10px] font-semibold text-[#183561]">{role}</p><ChevronRight size={12} className="text-muted"/></div><p className="mt-1 text-[9px] leading-4 text-muted">{detail}</p></div>; }

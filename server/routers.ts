@@ -2,7 +2,7 @@ import { COOKIE_NAME } from "@shared/const";
 import { z } from "zod";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
-import { adminProcedure, publicProcedure, router } from "./_core/trpc";
+import { adminProcedure, publicProcedure, router, workspaceMemberProcedure } from "./_core/trpc";
 import * as crmDb from "./crmDb";
 
 const entityTypeSchema = z.enum(["contact", "company", "deal"]);
@@ -37,7 +37,7 @@ export const appRouter = router({
   }),
 
   workspace: router({
-    get: publicProcedure.query(() => crmDb.getWorkspaceConfig()),
+    get: workspaceMemberProcedure.query(() => crmDb.getWorkspaceConfig()),
     update: adminProcedure
       .input(
         z.object({
@@ -59,7 +59,7 @@ export const appRouter = router({
   }),
 
   pipelines: router({
-    list: publicProcedure.query(() => crmDb.listPipelinesWithStages()),
+    list: workspaceMemberProcedure.query(() => crmDb.listPipelinesWithStages()),
     create: adminProcedure
       .input(
         z.object({
@@ -121,7 +121,7 @@ export const appRouter = router({
   }),
 
   customFields: router({
-    list: publicProcedure
+    list: workspaceMemberProcedure
       .input(z.object({ entityType: entityTypeSchema.optional() }).optional())
       .query(({ input }) => crmDb.listCustomFields(input?.entityType)),
     create: adminProcedure
@@ -153,8 +153,8 @@ export const appRouter = router({
   }),
 
   companies: router({
-    list: publicProcedure.query(() => crmDb.listCompaniesWithRollups()),
-    get: publicProcedure
+    list: workspaceMemberProcedure.query(() => crmDb.listCompaniesWithRollups()),
+    get: workspaceMemberProcedure
       .input(z.object({ id: z.number().int() }))
       .query(({ input }) => crmDb.getCompanyDetail(input.id)),
     create: adminProcedure
@@ -192,8 +192,8 @@ export const appRouter = router({
   }),
 
   contacts: router({
-    list: publicProcedure.query(() => crmDb.listContactsEnriched()),
-    get: publicProcedure
+    list: workspaceMemberProcedure.query(() => crmDb.listContactsEnriched()),
+    get: workspaceMemberProcedure
       .input(z.object({ id: z.number().int() }))
       .query(({ input }) => crmDb.getContactDetail(input.id)),
     create: adminProcedure
@@ -231,10 +231,10 @@ export const appRouter = router({
   }),
 
   deals: router({
-    list: publicProcedure
+    list: workspaceMemberProcedure
       .input(z.object({ pipelineId: z.number().int().optional() }).optional())
       .query(({ input }) => crmDb.listDealsEnriched(input?.pipelineId)),
-    get: publicProcedure
+    get: workspaceMemberProcedure
       .input(z.object({ id: z.number().int() }))
       .query(({ input }) => crmDb.getDealDetail(input.id)),
     create: adminProcedure
@@ -294,7 +294,7 @@ export const appRouter = router({
   }),
 
   activities: router({
-    list: publicProcedure
+    list: workspaceMemberProcedure
       .input(
         z
           .object({
@@ -325,7 +325,7 @@ export const appRouter = router({
   }),
 
   tasks: router({
-    list: publicProcedure.query(() => crmDb.listTasksEnriched()),
+    list: workspaceMemberProcedure.query(() => crmDb.listTasksEnriched()),
     create: adminProcedure
       .input(
         z.object({
@@ -348,7 +348,7 @@ export const appRouter = router({
   }),
 
   savedViews: router({
-    list: publicProcedure
+    list: workspaceMemberProcedure
       .input(z.object({ entityType: entityTypeSchema.optional() }).optional())
       .query(({ input }) => crmDb.listSavedViews(input?.entityType)),
     create: adminProcedure
@@ -372,11 +372,11 @@ export const appRouter = router({
   }),
 
   overview: router({
-    get: publicProcedure.query(() => crmDb.getOverviewSummary()),
+    get: workspaceMemberProcedure.query(() => crmDb.getOverviewSummary()),
   }),
 
   search: router({
-    global: publicProcedure
+    global: workspaceMemberProcedure
       .input(z.object({ query: z.string().max(120) }))
       .query(({ input }) => crmDb.globalSearch(input.query)),
   }),
@@ -393,7 +393,7 @@ export const appRouter = router({
         })
       )
       .mutation(({ input }) => crmDb.importCsvRecords(input)),
-    listEvents: publicProcedure
+    listEvents: workspaceMemberProcedure
       .input(z.object({ limit: z.number().int().min(1).max(100).optional() }).optional())
       .query(({ input }) => crmDb.listDomainEvents(input?.limit ?? 50)),
   }),

@@ -22,6 +22,13 @@
       "when": 1797590918247,
       "tag": "0002_crm_workspace_state",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1797853332522,
+      "tag": "0003_lethal_tattoo",
+      "breakpoints": true
     }
   ]
 }
