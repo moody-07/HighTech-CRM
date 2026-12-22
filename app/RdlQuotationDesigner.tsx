@@ -392,30 +392,29 @@ export default function RdlQuotationDesigner({
         const option = QUOTE_INFO_OPTIONS.find(item => item.key === row);
         const labelText = element.quoteInfoLabels?.[row] ?? option?.label ?? row;
         const valueText = option?.label ?? row;
-        const cells = swapped ? [valueText, labelText] : [labelText, valueText];
+        const cells = element.columns?.length === 1 ? [element.columnBindings?.[0] === "value" ? valueText : labelText] : swapped ? [valueText, labelText] : [labelText, valueText];
         return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableTotalsBackground ?? "#f2f2f2" : element.background === "transparent" ? "#ffffff" : element.background, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-          <span className="truncate" style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
-          <span className="truncate text-right">{cells[1]}</span>
+          <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
+          {cells.length > 1 && <span className="truncate text-right">{cells[1]}</span>}
         </div>;
       })}
     </div>;
   };
 
   const previewTermsTable = (element: DesignerElement) => {
-    const columns = element.columns?.length === 2 ? element.columns : ["No.", "Terms & Conditions"];
-    const swapped = element.columnBindings?.[0] === "text";
+    const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
+    const bindings = element.columnBindings ?? ["label", "text"];
     const rows = element.termsRows ?? [];
     return <div className="flex h-full w-full flex-col overflow-hidden" style={{ fontFamily: element.fontFamily }}>
       <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx === 0 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{col}</span>)}
+        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{col}</span>)}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {rows.slice(0, 7).map((row, index) => {
           const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : row.text;
-          const cells = swapped ? [detail, row.label] : [row.label, detail];
+          const cells = bindings.map(binding => binding === "label" ? row.label : detail);
           return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-            <span className="truncate" style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
-            <span className="truncate pl-1">{cells[1]}</span>
+            {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${element.tableBorderColor ?? "#c9cacc"}` : "none" }}>{cell}</span>)}
           </div>;
         })}
       </div>
@@ -424,11 +423,16 @@ export default function RdlQuotationDesigner({
 
   const renderColumnOrderControls = (element: DesignerElement) => {
     const columns = element.columns ?? [];
-    if (columns.length < 2) return null;
+    if (!columns.length) return null;
+    const terms = element.tableType === "terms";
+    const defaults = terms ? ["No.", "Terms & Conditions"] : element.tableType === "totals" ? ["Label", "Amount"] : ["Field", "Value"];
+    const fields = ["label", terms ? "text" : "value"];
+    const bindings = element.columnBindings ?? fields;
+    const missing = bindings[0] === "label" ? 1 : 0;
     return <div className="mb-2 space-y-1 border-b border-line pb-2">
       <p className="text-[7px] font-medium text-muted">Column order (move left / right)</p>
       {columns.map((col, index) => (
-        <div key={`${col}-${index}`} className="flex items-center gap-1">
+        <div key={`${element.id}-heading-${index}`} className="flex items-center gap-1">
           <input
             disabled={disabled}
             aria-label={`Column ${index + 1} heading`}
@@ -442,8 +446,20 @@ export default function RdlQuotationDesigner({
           />
           <button type="button" disabled={disabled || index === 0} aria-label={`Move ${col} column left`} onClick={() => reorderColumns(element, index, index - 1)} className="rounded border border-line p-1 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowLeft size={10}/></button>
           <button type="button" disabled={disabled || index === columns.length - 1} aria-label={`Move ${col} column right`} onClick={() => reorderColumns(element, index, index + 1)} className="rounded border border-line p-1 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowRight size={10}/></button>
+          <button type="button" disabled={disabled || columns.length < 2}
+            aria-label={`Remove ${col} column`} title={`Remove ${col} column`}
+            onClick={() => update(element.id, {
+              columns: columns.filter((_, i) => i !== index),
+              columnBindings: bindings.filter((_, i) => i !== index),
+              columnWidths: [100],
+            })} className="rounded border border-line p-1 text-red-700 disabled:opacity-30"><Trash2 size={10}/></button>
         </div>
       ))}
+      {columns.length === 1 && <button type="button" disabled={disabled} className="mt-1 rounded border border-line px-2 py-1 text-[9px]" onClick={() => {
+        const restored = [...columns];
+        restored.splice(missing, 0, defaults[missing]);
+        update(element.id, { columns: restored, columnBindings: fields, columnWidths: terms ? [10, 90] : element.tableType === "totals" ? [70, 30] : [42, 58] });
+      }}>+ Restore {defaults[missing]}</button>}
     </div>;
   };
 
@@ -506,10 +522,10 @@ export default function RdlQuotationDesigner({
                     {(element.totalRows ?? []).map(row => {
                       const labelText = element.totalLabels?.[row] ?? TOTAL_ROW_OPTIONS.find(option => option.key === row)?.label ?? row;
                       const valueText = row === "grandTotal" ? "QUOTE CURRENCY 0.00" : "0.00";
-                      const cells = totalsSwapped ? [valueText, labelText] : [labelText, valueText];
+                      const cells = element.columns?.length === 1 ? [element.columnBindings?.[0] === "value" ? valueText : labelText] : totalsSwapped ? [valueText, labelText] : [labelText, valueText];
                       return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ gridTemplateColumns: tableTracks(element), background: row === "grandTotal" ? element.tableHeaderBackground ?? "#183561" : element.tableTotalsBackground ?? "#ffffff", color: row === "grandTotal" ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}`, fontWeight: row === "grandTotal" ? 700 : 400 }}>
-                        <span className="truncate" style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
-                        <span className="truncate text-right">{cells[1]}</span>
+                        <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
+                        {cells.length > 1 && <span className="truncate text-right">{cells[1]}</span>}
                       </div>;
                     })}
                   </div>
@@ -585,15 +601,15 @@ export default function RdlQuotationDesigner({
                   onChange={event => update(selected.id, { tableAutoRowHeight: event.target.checked })}/>
                 Automatically expand rows to fit text
               </label>}
-              {(selected.columns ?? []).map((column, index) => <div key={`${column}-${index}`} className="grid grid-cols-[1fr_1fr_auto_auto_auto] items-center gap-1">
+              {(selected.columns ?? []).map((column, index) => <div key={`${selected.id}-column-${index}`} className="grid grid-cols-[1fr_1fr_auto_auto_auto] items-center gap-1">
                 <select disabled={disabled} aria-label={`${column} mapped quote field`} value={selected.columnBindings?.[index] ?? itemColumnOptions.find(option => option.label.toLowerCase() === column.toLowerCase())?.key ?? "description"} onChange={event => { const bindings = [...(selected.columnBindings ?? (selected.columns ?? []).map(name => itemColumnOptions.find(option => option.label.toLowerCase() === name.toLowerCase())?.key ?? "description"))]; bindings[index] = event.target.value; update(selected.id, { columnBindings: bindings }); }} className="h-6 min-w-0 rounded border border-line bg-white px-1 text-[7px]">{itemColumnOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select>
                 <input disabled={disabled} aria-label={`${column} printed heading`} value={column} onChange={event => { const columns = [...(selected.columns ?? [])]; columns[index] = event.target.value; update(selected.id, { columns }); }} className="h-6 min-w-0 rounded border border-line px-1 text-[7px]"/>
                 <button type="button" disabled={disabled || index === 0} aria-label={`Move ${column} column left`} onClick={() => reorderColumns(selected, index, index - 1)} className="rounded border border-line p-0.5 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowLeft size={9}/></button>
                 <button type="button" disabled={disabled || index === (selected.columns?.length ?? 1) - 1} aria-label={`Move ${column} column right`} onClick={() => reorderColumns(selected, index, index + 1)} className="rounded border border-line p-0.5 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowRight size={9}/></button>
-                <button type="button" disabled={disabled} aria-label={`Remove ${column} column`} onClick={() => { const columns = (selected.columns ?? []).filter((_, itemIndex) => itemIndex !== index); const columnBindings = (selected.columnBindings ?? []).filter((_, itemIndex) => itemIndex !== index); const columnWidths = (selected.columnWidths ?? []).filter((_, itemIndex) => itemIndex !== index); update(selected.id, { columns, columnBindings, columnWidths }); }} className="px-0.5 text-[#d84a4a]">×</button>
+                <button type="button" disabled={disabled || (selected.columns?.length ?? 0) < 2} title="Remove column" aria-label={`Remove ${column} column`} onClick={() => { const columns = (selected.columns ?? []).filter((_, itemIndex) => itemIndex !== index); const columnBindings = (selected.columnBindings ?? []).filter((_, itemIndex) => itemIndex !== index); const columnWidths = (selected.columnWidths ?? []).filter((_, itemIndex) => itemIndex !== index); update(selected.id, { columns, columnBindings, columnWidths }); }} className="px-0.5 text-[#d84a4a] disabled:opacity-30"><Trash2 size={11}/></button>
               </div>)}
               <select disabled={disabled} value="" aria-label="Add mapped item column" onChange={event => { const option = itemColumnOptions.find(item => item.key === event.target.value); if (!option) return; const columns = [...(selected.columns ?? []), option.label]; const bindings = [...(selected.columnBindings ?? (selected.columns ?? []).map(name => itemColumnOptions.find(item => item.label.toLowerCase() === name.toLowerCase())?.key ?? "description")), option.key]; const widths = [...(selected.columnWidths ?? (selected.columns ?? []).map(() => 12)), 12]; update(selected.id, { columns, columnBindings: bindings, columnWidths: widths }); }} className="mt-1 h-7 w-full rounded border border-line bg-white px-1 text-[8px]"><option value="">+ Add a mapped column…</option>{itemColumnOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select>
-              <div className="mt-2 space-y-1"><p className="text-[8px] text-muted">Column widths · relative %</p>{(selected.columns ?? []).map((column, index) => <label key={`${column}-${index}`} className="flex items-center justify-between gap-2 text-[7px] text-muted">{column}<input disabled={disabled} aria-label={`${column} column relative width`} type="number" min="1" max="100" step="1" value={Math.round(selected.columnWidths?.[index] ?? 12)} onChange={event => { const currentWidths = selected.columnWidths ?? []; const widths = currentWidths.length === (selected.columns ?? []).length ? [...currentWidths] : (selected.columns ?? []).map(() => 100 / Math.max(selected.columns?.length ?? 1, 1)); widths[index] = Math.max(1, Math.min(100, Number(event.target.value) || 1)); update(selected.id, { columnWidths: widths }); }} className="h-6 w-14 rounded border border-line px-1 text-[8px]"/></label>)}</div>
+              <div className="mt-2 space-y-1"><p className="text-[8px] text-muted">Column widths · relative %</p>{(selected.columns ?? []).map((column, index) => <label key={`${selected.id}-column-${index}`} className="flex items-center justify-between gap-2 text-[7px] text-muted">{column}<input disabled={disabled} aria-label={`${column} column relative width`} type="number" min="1" max="100" step="1" value={Math.round(selected.columnWidths?.[index] ?? 12)} onChange={event => { const currentWidths = selected.columnWidths ?? []; const widths = currentWidths.length === (selected.columns ?? []).length ? [...currentWidths] : (selected.columns ?? []).map(() => 100 / Math.max(selected.columns?.length ?? 1, 1)); widths[index] = Math.max(1, Math.min(100, Number(event.target.value) || 1)); update(selected.id, { columnWidths: widths }); }} className="h-6 w-14 rounded border border-line px-1 text-[8px]"/></label>)}</div>
               <div className="mt-2 grid grid-cols-2 gap-2">{(["tableHeaderBackground", "tableHeaderColor", "tableRowBackground", "tableAlternateRowColor", "tableBorderColor"] as const).map((key, index) => <label key={key} className="flex items-center justify-between gap-1 text-[7px] text-muted">{["Header", "Header text", "Row", "Alternate", "Grid/border"][index]}<input disabled={disabled} type="color" value={selected[key] ?? ["#183561", "#ffffff", "#ffffff", "#f2f2f2", "#c9cacc"][index]} onChange={event => update(selected.id, { [key]: event.target.value })} className="h-6 w-7"/></label>)}</div>
             </>}
             <div className="mt-2 grid grid-cols-2 gap-1 border-t border-line pt-2">{([{ key: "tableShowOuterBorder", label: "Outer border" }, { key: "tableShowRowBorders", label: "Row borders" }, { key: "tableShowColumnBorders", label: "Column borders" }] as const).map(({ key, label }) => <label key={key} className="flex items-center gap-1 text-[7px] text-muted"><input disabled={disabled} type="checkbox" checked={selected[key] ?? true} onChange={event => update(selected.id, { [key]: event.target.checked })}/>{label}</label>)}</div>

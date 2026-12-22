@@ -272,7 +272,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "supplier contact information": supplier.contactSummary,
       "datasheet": "",
       "page number": `Page ${doc.getCurrentPageInfo().pageNumber} of ${doc.getNumberOfPages()}`,
-      "document heading": technical ? (settings.quoteTechnicalHeading || "TECHNICAL QUOTATION") : (settings.quoteDocumentHeading ? `${settings.quoteDocumentHeading} · ${targetCurrency}` : `Quotation · ${targetCurrency}`),
+      "document heading": technical ? (settings.quoteTechnicalHeading || "TECHNICAL QUOTATION") : (settings.quoteDocumentHeading || "Quotation"),
       "authorized person": `${settings.quoteAuthorizedPersonLabel || "Authorized person"}: ____________________`,
       "signature": `${settings.quoteSignatureLabel || "Signature"}: ____________________`,
     };
@@ -397,6 +397,15 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
+  const totalsTables = layout.filter(element => element.zone === "body" && element.kind === "table" &&
+    element.tableType === "totals" && isVisible(element) && visibleTotalRows(element).length > 0);
+  const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(yFor));
+  const totalsBottom = footerTop - 1;
+  const totalsHeight = totalsTables.reduce((height, element) => height + element.height, 0);
+  const totalsTop = totalsBottom - totalsHeight;
+  let lastItemsPage = 1;
+  let lastRowBottom: number | undefined;
+
   const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number, startLine = 0, continuation = false) => {
     const originalColumns = element.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
     const columns = columnsForPage(element);
@@ -468,20 +477,26 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       const remaining = Math.max(1, ...cells.map(lines => lines.length)) - nextLine;
       let count = remaining;
       let rowHeight = auto ? Math.max(baseHeight, remaining * lineHeight + 2) : baseHeight;
-      const space = y + height - yPos;
+      // Only the final item needs to share a page with the totals block.
+      const pageLimit = totalsTables.length && nextIndex === items.length - 1
+        ? Math.min(y + height, yOf(totalsTop - 1))
+        : y + height;
+      const space = pageLimit - yPos;
       if (rowHeight > space + 0.2) {
         if (!auto || !continuation || nextIndex !== startIndex) break;
         count = Math.min(remaining, Math.floor((space - 2) / lineHeight));
         if (count < 1) throw new Error("Reduce the quotation table header size to leave room for an item row.");
         rowHeight = count * lineHeight + 2;
       }
+      lastItemsPage = doc.getNumberOfPages();
       drawRow(item, nextIndex, yPos, rowHeight, cells.map(lines => lines.slice(nextLine, nextLine + count)), nextLine);
       yPos += rowHeight;
+      lastRowBottom = yPos;
       if (count < remaining) { nextLine += count; break; }
       nextIndex++;
       nextLine = 0;
     }
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto ? yPos - y : height); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto || totalsTables.length > 0 ? yPos - y : height); }
     return { nextIndex, nextLine };
   };
 
@@ -489,8 +504,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const rows = visibleTotalRows(element);
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [70, 30];
+    const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [70, 30];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const rowHeight = height / rows.length;
@@ -544,8 +559,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const rows = (element.quoteInfoRows ?? []).filter(row => !(technical && (row === "currency" || row === "exchangeRate")) && !(row === "clientReference" && !quote.clientReference?.trim()));
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [42, 58];
+    const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [42, 58];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const rowHeight = height / rows.length;
@@ -581,9 +596,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     });
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
-    const columns = element.columns?.length === 2 ? element.columns : ["No.", "Terms & Conditions"];
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "text"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [10, 90];
+    const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
+    const bindings = element.columnBindings?.length === columns.length ? element.columnBindings : ["label", "text"];
+    const originalWidths = element.columnWidths?.length === columns.length ? element.columnWidths : columns.length === 1 ? [100] : [10, 90];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const headerHeight = 6.2;
@@ -631,8 +646,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
-  doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : `Quotation ${targetCurrency}`}`, subject: quote.number });
-  const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
+  doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : (settings.quoteDocumentHeading || "Quotation")}`, subject: quote.number });
+  const isTermsTable = (element: QuoteLayoutElement) => element.kind === "table" && element.tableType === "terms";
+  const body = layout.filter(element => element.zone === "body" && !isTermsTable(element) && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
   const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
@@ -643,13 +659,16 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     while (index < quote.items.length) {
       doc.addPage();
       const result = drawTable(tablePage, quote.items, index, chunkSize, line, true);
+      if (index === result.nextIndex && line === result.nextLine) {
+        throw new Error("Increase the available item area or reduce the totals table height.");
+      }
       index = result.nextIndex;
       line = result.nextLine;
     }
   };
   for (const element of body) {
     if (element.kind === "table") {
-      if (element.tableType === "totals") drawTotalsTable(element);
+      if (element.tableType === "totals") continue;
       else if (element.tableType === "quoteInfo") drawQuoteInfoTable(element);
       else if (element.tableType === "terms") drawTermsTable(element);
       else {
@@ -661,13 +680,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     else drawTextElement(element);
   }
   if (overflowTable) continueTable(overflowTable, nextItemIndex);
-  const page2Body = layout.filter(item => item.zone === "body" && item.pageNumber === 2 && isVisible(item)).sort((a, b) => a.y - b.y);
+  const page2Body = layout.filter(item => item.zone === "body" && (item.pageNumber === 2 || isTermsTable(item)) && !(item.kind === "table" && item.tableType === "totals") && isVisible(item)).sort((a, b) => a.y - b.y);
   if (page2Body.length > 0) {
     doc.addPage();
     const overflow: { element: QuoteLayoutElement; index: number }[] = [];
     for (const element of page2Body) {
-      if (element.kind === "table" && element.tableType === "totals") drawTotalsTable(element);
-      else if (element.kind === "table" && element.tableType === "quoteInfo") drawQuoteInfoTable(element);
+      if (element.kind === "table" && element.tableType === "quoteInfo") drawQuoteInfoTable(element);
       else if (element.kind === "table" && element.tableType === "terms") drawTermsTable(element);
       else if (element.kind === "table") {
         const result = drawTable(element, quote.items, 0, quote.items.length);
@@ -677,6 +695,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       else drawTextElement(element);
     }
     for (const { element, index } of overflow) continueTable(element, index);
+  }
+  doc.setPage(lastItemsPage);
+  let totalsY = lastRowBottom === undefined ? totalsTop : lastRowBottom * 100 / pageHeight + 1;
+  for (const element of totalsTables) {
+    drawTotalsTable({ ...element, y: totalsY });
+    totalsY += element.height;
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
