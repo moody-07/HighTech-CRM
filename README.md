@@ -26,3 +26,12 @@ Power Automate write/list endpoints require `Authorization: Bearer <POWER_AUTOMA
 ## Database readiness
 
 The additional `crm_workspace_state` table has a generated Drizzle migration at `drizzle/0002_crm_workspace_state.sql`. That migration has not been applied to the shared managed database. Until an isolated database test is performed and the migration is deliberately applied, the CRM API may return demo fallback data rather than durable workspace persistence. Do not enter real customer information until the migration, authentication, and access policy have been reviewed for the target deployment.
+
+## Deploy on Vercel
+
+Use the Next.js project preset and the repository root. The Next.js API route mounts the same Express handlers used by the standalone server.
+
+1. Create a dedicated MySQL database for this deployment, or identify the existing database and confirm its migration history. A database URL must name an existing database. Use your provider's TLS connection settings.
+2. Set `DATABASE_URL` and `BETTER_AUTH_SECRET` in the Vercel project environment. Use a separate database for previews. For a custom domain, set `BETTER_AUTH_URL` to its HTTPS origin.
+3. From a trusted environment with the target `DATABASE_URL` set, run `pnpm install --frozen-lockfile` and `pnpm db:migrate`. This applies the versioned schema. Redeploy after updating Vercel variables.
+4. Check that `GET /api/health` returns JSON, then sign in with an authorized workspace account. Confirm `GET /api/crm/state` returns `persistent: true` and reload a saved test quotation to verify a durable write. Provisioning tables alone does not create a sign-in account.

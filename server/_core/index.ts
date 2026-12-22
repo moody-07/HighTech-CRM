@@ -1,13 +1,7 @@
 import "dotenv/config";
-import express from "express";
 import { createServer } from "http";
 import next from "next";
-import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { publicPlatformScript } from "./publicConfig";
-import { appRouter } from "../routers";
-import { createContext } from "./context";
-import { registerQuoteApi } from "../quoteApi";
-import { registerBetterAuthRoutes } from "../auth";
+import { createApiApp } from "./apiApp";
 
 async function startServer() {
   const dev = process.env.NODE_ENV !== "production";
@@ -15,21 +9,8 @@ async function startServer() {
   await nextApp.prepare();
   const nextHandler = nextApp.getRequestHandler();
 
-  const app = express();
+  const app = createApiApp();
   const server = createServer(app);
-  // Better Auth requires raw request streams before express.json() parses the body.
-  registerBetterAuthRoutes(app);
-  app.use(express.json({ limit: "2mb" }));
-  app.use(express.urlencoded({ limit: "2mb", extended: true }));
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
-  app.get("/api/platform/config.js", (_req, res) => {
-    res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
-  });
-  registerQuoteApi(app);
-  app.use(
-    "/api/trpc",
-    createExpressMiddleware({ router: appRouter, createContext })
-  );
   app.use((req, res) => {
     void nextHandler(req, res).catch(error => {
       console.error("[Next.js] Request failed:", error instanceof Error ? error.message : "unknown error");
