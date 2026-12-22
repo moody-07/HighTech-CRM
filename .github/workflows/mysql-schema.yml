@@ -1,0 +1,43 @@
+name: Verify MySQL and CRM API
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: crm_test
+          MYSQL_ROOT_PASSWORD: test_only
+          MYSQL_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
+    env:
+      BETTER_AUTH_SECRET: isolated-ci-only-secret-for-crm-api-checks
+      DATABASE_URL: mysql://root:test_only@127.0.0.1:3306/crm_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:migrate
+      - run: pnpm db:migrate
+      - run: pnpm build
+      - name: Check the deployed API entry point
+        shell: bash
+        run: |
+          pnpm exec next start --port 3100 > "$RUNNER_TEMP/crm-next.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" || true' EXIT
+          curl --retry 20 --retry-delay 1 --retry-connrefused --fail --silent http://localhost:3100/api/health | jq -e '.status == "ok"'
+          code=$(curl --silent --output "$RUNNER_TEMP/crm-state.json" --write-out '%{http_code}' http://localhost:3100/api/crm/state)
+          test "$code" = 401
+          jq -e 'has("error") and (has("state") | not)' "$RUNNER_TEMP/crm-state.json"

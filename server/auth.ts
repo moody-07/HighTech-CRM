@@ -14,7 +14,17 @@ export type CrmAuthenticatedUser = AuthenticatedUser & {
   mustChangePassword?: boolean;
 };
 
+const deploymentHosts = [
+  process.env.VERCEL_URL,
+  process.env.VERCEL_PROJECT_PRODUCTION_URL,
+].filter((host): host is string => Boolean(host));
+const configuredOrigin = process.env.BETTER_AUTH_URL
+  ? new URL(process.env.BETTER_AUTH_URL)
+  : undefined;
+
 const ALLOWED_HOSTS = [
+  ...deploymentHosts,
+  ...(configuredOrigin ? [configuredOrigin.host] : []),
   "goodcrm-agzl2bq7.manus.space",
   "*.manus.space",
   "8328-ie03m0keg7s40049nybpm-0aa63605.us5.manus.computer",
@@ -24,6 +34,8 @@ const ALLOWED_HOSTS = [
 ];
 
 const TRUSTED_ORIGINS = [
+  ...deploymentHosts.map(host => `https://${host}`),
+  ...(configuredOrigin ? [configuredOrigin.origin] : []),
   "https://goodcrm-agzl2bq7.manus.space",
   "https://*.manus.space",
   "https://*.manus.computer",
