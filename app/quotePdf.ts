@@ -399,7 +399,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
 
   const totalsTables = layout.filter(element => element.zone === "body" && element.kind === "table" &&
     element.tableType === "totals" && isVisible(element) && visibleTotalRows(element).length > 0);
-  const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(element => element.y));
+  const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(yFor));
   const totalsBottom = footerTop - 1;
   const totalsHeight = totalsTables.reduce((height, element) => height + element.height, 0);
   const totalsTop = totalsBottom - totalsHeight;
