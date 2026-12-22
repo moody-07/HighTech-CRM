@@ -653,8 +653,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   let nextItemIndex = 0;
   const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
     const auto = element.tableAutoRowHeight !== false;
-    const tablePage = { ...element, x: auto ? element.x : 9.5, y: 16, width: auto ? element.width : 82, height: 75 };
-    const chunkSize = Math.max(1, Math.floor((pageHeight - 68) / 8));
+    const tablePage = { ...element, x: auto ? element.x : 9.5, y: 16, width: auto ? element.width : 82, height: auto ? Math.max(0, footerTop - 1 - 16) : 75 };
+    const chunkSize = auto ? quote.items.length : Math.max(1, Math.floor((pageHeight - 68) / 8));
     let index = startIndex, line = 0;
     while (index < quote.items.length) {
       doc.addPage();
@@ -672,7 +672,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       else if (element.tableType === "quoteInfo") drawQuoteInfoTable(element);
       else if (element.tableType === "terms") drawTermsTable(element);
       else {
-        const result = drawTable(element, quote.items, 0, Math.max(1, Math.floor(hOf(element.height) / 5)));
+        const auto = element.tableAutoRowHeight !== false;
+        const firstPageTable = auto ? { ...element, height: Math.max(0, footerTop - 1 - element.y) } : element;
+        const result = drawTable(firstPageTable, quote.items, 0, auto ? quote.items.length : Math.max(1, Math.floor(hOf(element.height) / 5)));
         nextItemIndex = result.nextIndex;
         if (nextItemIndex < quote.items.length) overflowTable = element;
       }
