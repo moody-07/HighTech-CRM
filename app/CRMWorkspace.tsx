@@ -208,9 +208,6 @@ export default function CRMWorkspace() {
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [productOpen, setProductOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const [guideMode, setGuideMode] = useState<"invite" | "tour" | null>(null);
-  const [guideStep, setGuideStep] = useState(0);
-  const guideSeen = useRef(new Set<string>());
   const [opportunityDraft, setOpportunityDraft] = useState({ title: "", company: "", contact: "", amount: "", currency: "USD" as CurrencyCode });
   const [quoteDraft, setQuoteDraft] = useState({ opportunityId: "", customer: "", contact: "", contactEmail: "", contactPhone: "", currency: "USD" as CurrencyCode, fxRate: "1", usdToIqdRate: String(DEFAULT_USD_TO_IQD_RATE), taxPercent: "0", validUntil: defaultDateDaysAhead(30), billTo: "", shipTo: "" });
   const [activityDraft, setActivityDraft] = useState({ kind: "note" as ActivityKind, title: "", body: "", url: "" });
@@ -278,27 +275,6 @@ export default function CRMWorkspace() {
   }, []);
 
   useEffect(() => { void refreshWorkspace(); }, [refreshWorkspace]);
-
-  useEffect(() => {
-    const email = user?.email?.trim().toLowerCase();
-    if (!ready || accessError || !email) return;
-    const key = "crm-guide-invitation:" + email;
-    if (guideSeen.current.has(key)) return;
-    try { if (localStorage.getItem(key)) { guideSeen.current.add(key); return; } } catch { /* Storage may be unavailable. */ }
-    setGuideMode("invite");
-  }, [ready, accessError, user?.email]);
-
-  const finishGuideInvitation = (accept: boolean) => {
-    const email = user?.email?.trim().toLowerCase();
-    if (email) {
-      const key = "crm-guide-invitation:" + email;
-      guideSeen.current.add(key);
-      try { localStorage.setItem(key, accept ? "accepted" : "dismissed"); } catch { /* Keep the choice for this session. */ }
-    }
-    setGuideStep(0);
-    setGuideMode(accept ? "tour" : null);
-    if (accept) navigate("overview");
-  };
 
   useEffect(() => {
     if (!ready || accessError || !canWrite || !persistent) return;
@@ -1041,7 +1017,6 @@ export default function CRMWorkspace() {
               <span className={`h-2 w-2 rounded-full ${saveStatus.includes("saved") ? "bg-[#71f05f]" : saveStatus.includes("Loading") ? "bg-[#e8b246]" : "bg-[#d84a4a]"}`}/>
               {saveStatus}
             </div>
-            <button type="button" onClick={() => { setGuideStep(0); setGuideMode("tour"); }} className="rounded-lg border border-line px-2.5 py-2 text-[11px] text-[#183561] hover:bg-[#f2f2f2]">CRM guide</button>
             {pageActions}
             <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-[11px] font-medium text-[#183561] hover:bg-[#f2f2f2] lg:hidden"><LogOut size={13}/>Sign out</button>
           </div>
@@ -1083,30 +1058,6 @@ export default function CRMWorkspace() {
 
       {exportNotice && <div role="status" className="no-print fixed bottom-5 right-5 z-40 flex max-w-sm items-start gap-3 rounded-xl border border-line bg-white p-4 shadow-xl"><p className="text-[11px] leading-5 text-[#183561]">{exportNotice}</p><button onClick={() => setExportNotice("")} className="text-muted" aria-label="Dismiss notification"><X size={14}/></button></div>}
 
-        {guideMode === "invite" && <Modal title="Welcome to HighTech CRM" description="Would you like a short guided tour of the workspace?" onClose={() => finishGuideInvitation(false)}>
-          <p className="mb-4 text-[12px] text-muted">The tour introduces opportunities, quotations and products. You can reopen it anytime using CRM guide.</p>
-          <div className="flex justify-end gap-2">
-            <ActionButton variant="secondary" onClick={() => finishGuideInvitation(false)}>No thanks</ActionButton>
-            <ActionButton onClick={() => finishGuideInvitation(true)}>Start guided tour</ActionButton>
-          </div>
-        </Modal>}
-        {guideMode === "tour" && (() => {
-          const steps: { section: Section; title: string; description: string }[] = [
-            { section: "overview", title: "Workspace overview", description: "Review your sales activity and use the navigation to move between CRM sections." },
-            { section: "opportunities", title: "Opportunities", description: "Create an opportunity to track a customer request and update its stage as it progresses." },
-            { section: "quotations", title: "Quotations", description: "Create a quotation, add items and export the finished document as a PDF or Excel file." },
-            { section: "products", title: "Products", description: "Browse the product catalog used when adding items to quotations." }
-          ];
-          const step = steps[guideStep];
-          return <Modal title={step.title} description={"CRM guide · Step " + (guideStep + 1) + " of " + steps.length} onClose={() => setGuideMode(null)}>
-            <p className="mb-4 text-[12px] leading-5 text-muted">{step.description}</p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <ActionButton variant="secondary" onClick={() => setGuideMode(null)}>Close tour</ActionButton>
-              {guideStep > 0 && <ActionButton variant="secondary" onClick={() => { setGuideStep(guideStep - 1); navigate(steps[guideStep - 1].section); }}>Back</ActionButton>}
-              <ActionButton onClick={() => { navigate(step.section); if (guideStep === steps.length - 1) setGuideMode(null); else { setGuideStep(guideStep + 1); navigate(steps[guideStep + 1].section); } }}>{guideStep === steps.length - 1 ? "Finish" : "Next"}</ActionButton>
-            </div>
-          </Modal>;
-        })()}
       {changePasswordOpen && (
         <Modal title="Change password" description={`Update the password for ${user?.email || "your account"}.`} onClose={() => setChangePasswordOpen(false)}>
           <form onSubmit={handleChangePassword} className="space-y-4">
