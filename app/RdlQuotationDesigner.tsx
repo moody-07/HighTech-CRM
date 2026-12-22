@@ -402,20 +402,19 @@ export default function RdlQuotationDesigner({
   };
 
   const previewTermsTable = (element: DesignerElement) => {
-    const columns = element.columns?.length === 2 ? element.columns : ["No.", "Terms & Conditions"];
-    const swapped = element.columnBindings?.[0] === "text";
+    const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
+    const bindings = element.columnBindings ?? ["label", "text"];
     const rows = element.termsRows ?? [];
     return <div className="flex h-full w-full flex-col overflow-hidden" style={{ fontFamily: element.fontFamily }}>
       <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx === 0 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{col}</span>)}
+        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{col}</span>)}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {rows.slice(0, 7).map((row, index) => {
           const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : row.text;
-          const cells = swapped ? [detail, row.label] : [row.label, detail];
+          const cells = bindings.map(binding => binding === "label" ? row.label : detail);
           return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-            <span className="truncate" style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{cells[0]}</span>
-            <span className="truncate pl-1">{cells[1]}</span>
+            {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${element.tableBorderColor ?? "#c9cacc"}` : "none" }}>{cell}</span>)}
           </div>;
         })}
       </div>
@@ -424,7 +423,7 @@ export default function RdlQuotationDesigner({
 
   const renderColumnOrderControls = (element: DesignerElement) => {
     const columns = element.columns ?? [];
-    if (columns.length < 2) return null;
+    if (columns.length < 2 && element.tableType !== "terms") return null;
     return <div className="mb-2 space-y-1 border-b border-line pb-2">
       <p className="text-[7px] font-medium text-muted">Column order (move left / right)</p>
       {columns.map((col, index) => (
@@ -442,6 +441,13 @@ export default function RdlQuotationDesigner({
           />
           <button type="button" disabled={disabled || index === 0} aria-label={`Move ${col} column left`} onClick={() => reorderColumns(element, index, index - 1)} className="rounded border border-line p-1 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowLeft size={10}/></button>
           <button type="button" disabled={disabled || index === columns.length - 1} aria-label={`Move ${col} column right`} onClick={() => reorderColumns(element, index, index + 1)} className="rounded border border-line p-1 hover:bg-[#eef2f8] disabled:opacity-30"><ArrowRight size={10}/></button>
+          {element.tableType === "terms" && <button type="button" disabled={disabled || columns.length < 2}
+            aria-label={`Remove ${col} column`} title={`Remove ${col} column`}
+            onClick={() => update(element.id, {
+              columns: columns.filter((_, i) => i !== index),
+              columnBindings: (element.columnBindings ?? ["label", "text"]).filter((_, i) => i !== index),
+              columnWidths: [100],
+            })} className="rounded border border-line p-1 text-red-700 disabled:opacity-30"><Trash2 size={10}/></button>}
         </div>
       ))}
     </div>;
