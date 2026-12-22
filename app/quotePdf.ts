@@ -594,9 +594,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     });
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
-    const columns = element.columns?.length === 2 ? element.columns : ["No.", "Terms & Conditions"];
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "text"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [10, 90];
+    const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
+    const bindings = element.columnBindings?.length === columns.length ? element.columnBindings : ["label", "text"];
+    const originalWidths = element.columnWidths?.length === columns.length ? element.columnWidths : columns.length === 1 ? [100] : [10, 90];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const headerHeight = 6.2;
