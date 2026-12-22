@@ -504,8 +504,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const rows = visibleTotalRows(element);
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [70, 30];
+    const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [70, 30];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const rowHeight = height / rows.length;
@@ -559,8 +559,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const rows = (element.quoteInfoRows ?? []).filter(row => !(technical && (row === "currency" || row === "exchangeRate")) && !(row === "clientReference" && !quote.clientReference?.trim()));
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
-    const bindings = element.columnBindings?.length === 2 ? element.columnBindings : ["label", "value"];
-    const originalWidths = element.columnWidths?.length === 2 ? element.columnWidths : [42, 58];
+    const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
+    const originalWidths = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [42, 58];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
     const rowHeight = height / rows.length;
