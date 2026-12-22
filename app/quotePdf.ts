@@ -3,6 +3,8 @@ import {
   areQuotationAddressesSame,
   HIGH_TECH_GROUP_DELIVERY_LAYOUT,
   quantityToBeDelivered,
+  quoteTableBorderColor,
+  quoteTableBorderWidth,
   type CurrencyCode,
   type QuoteItem,
   type QuoteLayoutElement,
@@ -22,6 +24,27 @@ const formatDocumentDate = (value: string, format: QuoteLayoutElement["dateForma
   if (format === "month-first") return `${month}/${day}/${year}`;
   return new Intl.DateTimeFormat("en-US", { day: "2-digit", month: format === "long" ? "long" : "short", year: "numeric", timeZone: "UTC" }).format(date);
 };
+
+function drawDocumentNotes(doc: import("jspdf").jsPDF, blocks: { label: string; text: string }[], startY: number, footerPercent: number) {
+  if (!blocks.length) return;
+  const width = doc.internal.pageSize.getWidth(), height = doc.internal.pageSize.getHeight();
+  const left = width * 0.095, right = width * 0.095, limit = height * (100 - footerPercent) / 100 - 2;
+  let y = startY + 4;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor("#30343b");
+  const lineHeight = 4.2;
+  for (const block of blocks) {
+    if (!block.text.trim()) continue;
+    if (y + lineHeight * 2 > limit) { doc.addPage(); y = height * 0.16; }
+    doc.setFont("helvetica", "bold"); doc.text(block.label, left, y); y += lineHeight;
+    doc.setFont("helvetica", "normal");
+    const lines: string[] = doc.splitTextToSize(block.text.trim(), width - left - right);
+    for (const line of lines) {
+      if (y + lineHeight > limit) { doc.addPage(); y = height * 0.16; }
+      doc.text(line, left, y); y += lineHeight;
+    }
+    y += 2;
+  }
+}
 
 function drawStyledLines(doc: import("jspdf").jsPDF, lines: string[], x: number, y: number, element: QuoteLayoutElement, align: "left" | "right" | "center" = "left") {
   const styles = (element.textStyles ?? []).filter(style => style.text);
@@ -438,7 +461,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
 
   const drawTableCellLines = (element: QuoteLayoutElement, x: number, y: number, width: number, height: number, columnWidths: number[]) => {
-    doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+    doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
     if (element.tableShowRowBorders !== false) doc.line(x, y + height, x + width, y + height);
     if (element.tableShowColumnBorders !== false) {
       let lineX = x;
@@ -569,7 +592,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       nextIndex++;
       nextLine = 0;
     }
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto || totalsTables.length > 0 ? yPos - y : height); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, auto || totalsTables.length > 0 ? yPos - y : height); }
     return { nextIndex, nextLine };
   };
 
@@ -606,7 +629,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
       rowY += rowHeight;
     });
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, rowY - y); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, rowY - y); }
   };
 
   const quoteInfoLabels = {
@@ -657,7 +680,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
     });
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, height); }
   };
 
   const drawTermsTable = (element: QuoteLayoutElement) => {
@@ -716,7 +739,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       cursorY += rowHeight;
     });
     if (element.tableShowOuterBorder !== false) {
-      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
       doc.rect(x, y, width, cursorY - y);
     }
   };
@@ -778,6 +801,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   for (const element of totalsTables) {
     drawTotalsTable({ ...element, y: totalsY });
     totalsY += totalHeightPercent(element);
+  }
+  if (!technical && quote.showQuotationNote && quote.quotationNote?.trim()) {
+    drawDocumentNotes(doc, [{ label: "Quotation note", text: quote.quotationNote }], yOf(totalsY), settings.quoteFooterHeight);
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
@@ -928,7 +954,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       doc.text(doc.splitTextToSize(col.label, Math.max(1, widths[colIndex] - 3)), textX, y + headerHeight * 0.68, { align, maxWidth: Math.max(1, widths[colIndex] - 3) });
       cellX += widths[colIndex];
     });
-    doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+    doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
     if (element.tableShowRowBorders !== false) doc.line(x, y + headerHeight, x + width, y + headerHeight);
     if (element.tableShowColumnBorders !== false) {
       let lineX = x;
@@ -960,7 +986,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
         drawStyledLines(doc, cellLines[colIndex], textX, cursorY + lineHeightMm + 0.6, element, align);
         rx += widths[colIndex];
       });
-      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
       if (element.tableShowRowBorders !== false) doc.line(x, cursorY + rowHeight, x + width, cursorY + rowHeight);
       if (element.tableShowColumnBorders !== false) {
         let lineX = x;
@@ -970,10 +996,10 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       nextIndex += 1;
     }
     if (element.tableShowOuterBorder !== false) {
-      doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
+      doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
       doc.rect(x, y, width, Math.max(headerHeight, cursorY - y));
     }
-    return { nextIndex };
+    return { nextIndex, bottom: cursorY };
   };
 
   const headerFooter = layout.filter(element => element.zone !== "body" && element.kind !== "table" && isVisible(element));
@@ -988,10 +1014,12 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
+  let deliveryBottom = pageHeight * 0.2;
   for (const element of body) {
     if (element.kind === "table" && element.tableType !== "totals") {
       const result = drawDeliveryTable(element, 0, Math.max(1, Math.floor(hOf(element.height) / 5)));
       nextItemIndex = result.nextIndex;
+      deliveryBottom = result.bottom;
       if (nextItemIndex < requestedItems.length) overflowTable = element;
     } else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
     else drawTextElement(element);
@@ -1003,8 +1031,13 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       const tablePage = { ...overflowTable, x: 9.5, y: 16, width: 82, height: 75 };
       const result = drawDeliveryTable(tablePage, nextItemIndex, chunkSize);
       nextItemIndex = result.nextIndex;
+      deliveryBottom = result.bottom;
     }
   }
+  const deliveryBlocks: { label: string; text: string }[] = [];
+  if (quote.showShipmentStatus !== false && quote.shipmentStatus?.trim()) deliveryBlocks.push({ label: "Shipment status", text: quote.shipmentStatus });
+  if (quote.showDeliveryNote && quote.deliveryNote?.trim()) deliveryBlocks.push({ label: "Delivery note", text: quote.deliveryNote });
+  drawDocumentNotes(doc, deliveryBlocks, deliveryBottom, settings.quoteFooterHeight);
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-delivery-request.pdf`);
 }

@@ -209,6 +209,9 @@ export default function CRMWorkspace() {
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [productOpen, setProductOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [guideMode, setGuideMode] = useState<"invite" | "tour" | null>(null);
+  const [guideStep, setGuideStep] = useState(0);
+  const guideSeen = useRef(new Set<string>());
   const [opportunityDraft, setOpportunityDraft] = useState({ title: "", company: "", contact: "", amount: "", currency: "USD" as CurrencyCode });
   const [quoteDraft, setQuoteDraft] = useState({ opportunityId: "", customer: "", contact: "", contactEmail: "", contactPhone: "", currency: "USD" as CurrencyCode, fxRate: "1", usdToIqdRate: String(DEFAULT_USD_TO_IQD_RATE), taxPercent: "0", validUntil: defaultDateDaysAhead(30), billTo: "", shipTo: "" });
   const [activityDraft, setActivityDraft] = useState({ kind: "note" as ActivityKind, title: "", body: "", url: "" });
@@ -276,6 +279,27 @@ export default function CRMWorkspace() {
   }, []);
 
   useEffect(() => { void refreshWorkspace(); }, [refreshWorkspace]);
+
+  useEffect(() => {
+    const email = user?.email?.trim().toLowerCase();
+    if (!ready || accessError || !email) return;
+    const key = "crm-guide-invitation:" + email;
+    if (guideSeen.current.has(key)) return;
+    try { if (localStorage.getItem(key)) { guideSeen.current.add(key); return; } } catch { /* Storage may be unavailable. */ }
+    setGuideMode("invite");
+  }, [ready, accessError, user?.email]);
+
+  const finishGuideInvitation = (accept: boolean) => {
+    const email = user?.email?.trim().toLowerCase();
+    if (email) {
+      const key = "crm-guide-invitation:" + email;
+      guideSeen.current.add(key);
+      try { localStorage.setItem(key, accept ? "accepted" : "dismissed"); } catch { /* Keep the choice for this session. */ }
+    }
+    setGuideStep(0);
+    setGuideMode(accept ? "tour" : null);
+    if (accept) navigate("overview");
+  };
 
   useEffect(() => {
     if (!ready || accessError || !canWrite || !persistent) return;
@@ -1018,6 +1042,7 @@ export default function CRMWorkspace() {
               <span className={`h-2 w-2 rounded-full ${saveStatus.includes("saved") ? "bg-[#71f05f]" : saveStatus.includes("Loading") ? "bg-[#e8b246]" : "bg-[#d84a4a]"}`}/>
               {saveStatus}
             </div>
+            <button type="button" onClick={() => { setGuideStep(0); setGuideMode("tour"); }} className="rounded-lg border border-line px-2.5 py-2 text-[11px] text-[#183561] hover:bg-[#f2f2f2]">CRM guide</button>
             {pageActions}
             <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-[11px] font-medium text-[#183561] hover:bg-[#f2f2f2] lg:hidden"><LogOut size={13}/>Sign out</button>
           </div>
@@ -1037,7 +1062,7 @@ export default function CRMWorkspace() {
           {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent} canAdmin={isAdmin && persistent} onPowerBiEmbedUrlChange={url => updateState(current => ({ ...current, settings: { ...current.settings, powerBiEmbedUrl: url } }))}/>}
           {section === "opportunities" && (selectedOpportunity ? <OpportunityDetailView state={state} opportunity={selectedOpportunity} canWrite={canWrite && persistent} onBack={() => setSelectedOpportunityId(null)} onCreateQuote={() => openQuoteForOpportunity(selectedOpportunity)} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }} onUploadReference={file => uploadReference("opportunity", selectedOpportunity.id, file)} onStageChange={stage => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === selectedOpportunity.id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))}/> : <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onOpenOpportunity={item => setSelectedOpportunityId(item.id)} onCreateQuote={openQuoteForOpportunity} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }}/>) }
           {section === "quotations" && (selectedQuote ? <QuotationEditor quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
-            : <QuotationsView state={state} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)}/>)}
+            : <QuotationsView state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
           {section === "contacts" && <ContactsView state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
           {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} isAdmin={isAdmin && persistent} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
@@ -1059,6 +1084,30 @@ export default function CRMWorkspace() {
 
       {exportNotice && <div role="status" className="no-print fixed bottom-5 right-5 z-40 flex max-w-sm items-start gap-3 rounded-xl border border-line bg-white p-4 shadow-xl"><p className="text-[11px] leading-5 text-[#183561]">{exportNotice}</p><button onClick={() => setExportNotice("")} className="text-muted" aria-label="Dismiss notification"><X size={14}/></button></div>}
 
+        {guideMode === "invite" && <Modal title="Welcome to HighTech CRM" description="Would you like a short guided tour of the workspace?" onClose={() => finishGuideInvitation(false)}>
+          <p className="mb-4 text-[12px] text-muted">The tour introduces opportunities, quotations and products. You can reopen it anytime using CRM guide.</p>
+          <div className="flex justify-end gap-2">
+            <ActionButton variant="secondary" onClick={() => finishGuideInvitation(false)}>No thanks</ActionButton>
+            <ActionButton onClick={() => finishGuideInvitation(true)}>Start guided tour</ActionButton>
+          </div>
+        </Modal>}
+        {guideMode === "tour" && (() => {
+          const steps: { section: Section; title: string; description: string }[] = [
+            { section: "overview", title: "Workspace overview", description: "Review your sales activity and use the navigation to move between CRM sections." },
+            { section: "opportunities", title: "Opportunities", description: "Create an opportunity to track a customer request and update its stage as it progresses." },
+            { section: "quotations", title: "Quotations", description: "Create a quotation, add items and export the finished document as a PDF or Excel file." },
+            { section: "products", title: "Products", description: "Browse the product catalog used when adding items to quotations." }
+          ];
+          const step = steps[guideStep];
+          return <Modal title={step.title} description={"CRM guide · Step " + (guideStep + 1) + " of " + steps.length} onClose={() => setGuideMode(null)}>
+            <p className="mb-4 text-[12px] leading-5 text-muted">{step.description}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <ActionButton variant="secondary" onClick={() => setGuideMode(null)}>Close tour</ActionButton>
+              {guideStep > 0 && <ActionButton variant="secondary" onClick={() => { setGuideStep(guideStep - 1); navigate(steps[guideStep - 1].section); }}>Back</ActionButton>}
+              <ActionButton onClick={() => { navigate(step.section); if (guideStep === steps.length - 1) setGuideMode(null); else { setGuideStep(guideStep + 1); navigate(steps[guideStep + 1].section); } }}>{guideStep === steps.length - 1 ? "Finish" : "Next"}</ActionButton>
+            </div>
+          </Modal>;
+        })()}
       {changePasswordOpen && (
         <Modal title="Change password" description={`Update the password for ${user?.email || "your account"}.`} onClose={() => setChangePasswordOpen(false)}>
           <form onSubmit={handleChangePassword} className="space-y-4">
@@ -1279,13 +1328,77 @@ function OpportunityDetailView({ state, opportunity, canWrite, onBack, onCreateQ
   </>;
 }
 
-function QuotationsView({ state, canWrite, onCreate, onOpen }: { state: WorkspaceState; canWrite: boolean; onCreate: () => void; onOpen: (quote: Quotation) => void }) {
-  const [statusFilter, setStatusFilter] = useState("All statuses");
-  const statuses: Quotation["status"][] = ["Draft", "Sent", "Accepted", "Expired"];
-  const rows = state.quotations.filter(quote => statusFilter === "All statuses" || quote.status === statusFilter);
+type QuoteFilterField = "number" | "title" | "customer" | "contact" | "status" | "currency" | "validUntil" | "owner" | "clientReference" | "total";
+type PersonalQuoteView = { name: string; field: QuoteFilterField; query: string; status: string; columns?: QuoteFilterField[] };
+const quoteFilterFields: { value: QuoteFilterField; label: string }[] = [
+  { value: "number", label: "Quotation number" }, { value: "title", label: "Title" },
+  { value: "customer", label: "Customer" }, { value: "contact", label: "Contact" },
+  { value: "status", label: "Status" }, { value: "currency", label: "Currency" },
+  { value: "validUntil", label: "Valid until" }, { value: "owner", label: "Sales contact" },
+  { value: "clientReference", label: "Client reference" }, { value: "total", label: "Total" }
+];
+function QuotationsView({ state, canWrite, onCreate, onOpen, onDelete, userEmail }: { state: WorkspaceState; canWrite: boolean; onCreate: () => void; onOpen: (quote: Quotation) => void; onDelete: (ids: string[]) => void; userEmail: string }) {
+  const [status, setStatus] = useState("All statuses");
+  const [field, setField] = useState<QuoteFilterField>("number");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [views, setViews] = useState<PersonalQuoteView[]>([]);
+  const [viewName, setViewName] = useState("");
+  const [activeView, setActiveView] = useState("");
+  const defaultColumns: QuoteFilterField[] = ["number", "customer", "contact", "status", "total", "validUntil"];
+  const [columns, setColumns] = useState<QuoteFilterField[]>(defaultColumns);
+  const storageKey = "crm-quotation-views:" + userEmail.toLowerCase();
+  useEffect(() => {
+    if (!userEmail) return;
+    try { const saved = JSON.parse(localStorage.getItem(storageKey) || "[]"); setViews(Array.isArray(saved) ? saved : []); } catch { setViews([]); }
+  }, [storageKey, userEmail]);
+  const saveViews = (next: PersonalQuoteView[]) => {
+    setViews(next);
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Browser storage unavailable. */ }
+  };
+  const rows = state.quotations.filter(quote => (status === "All statuses" || quote.status === status) && String(field === "total" ? calculateQuoteTotals(quote).total : quote[field] ?? "").toLowerCase().includes(query.trim().toLowerCase()));
+  const selectedVisible = selected.filter(id => rows.some(row => row.id === id));
+  const remove = (ids: string[]) => {
+    if (!ids.length || !window.confirm("Delete " + ids.length + " quotation(s)? This cannot be undone.")) return;
+    onDelete(ids); setSelected(current => current.filter(id => !ids.includes(id)));
+  };
   return <><SectionHeader eyebrow="CUSTOMER DOCUMENTS" title="Quotations" description="Prepare, review, and send customer-ready pricing, purchase orders, and delivery notes." actions={<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>Create quotation</ActionButton>}/>
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex gap-2">{["All statuses", ...statuses].map(status => <button key={status} onClick={() => setStatusFilter(status)} className={classNames("rounded-full px-3 py-1.5 text-[10px] font-medium transition", status === statusFilter ? "bg-[#183561] text-white" : "border border-line bg-white text-[#4b5563] hover:bg-[#f2f2f2]")}>{status}</button>)}</div><span className="text-[10px] text-muted">{rows.length} quotations</span></div>
-    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[760px] border-collapse text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[10px] font-semibold text-[#5f6873]"><th className="px-5">Quotation</th><th className="px-3">Customer</th><th className="px-3">Contact</th><th className="px-3">Status</th><th className="px-3 text-right">Total</th><th className="px-3">Valid until</th><th className="px-4"/></tr></thead><tbody className="divide-y divide-line">{rows.map(quote => { const tone = quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : quote.status === "Expired" ? "red" : "gray"; return <tr key={quote.id} className="h-[61px] hover:bg-[#fafafa]"><td className="px-5"><button className="flex items-center gap-2 text-left" onClick={() => onOpen(quote)}><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><FileText size={15}/></span><span><span className="block text-[11px] font-semibold text-[#183561]">{quote.title}</span><span className="mt-0.5 block font-mono text-[9px] text-muted">{quote.number}</span></span></button></td><td className="px-3 text-[11px]">{quote.customer}</td><td className="px-3 text-[10px] text-[#5f6873]">{quote.contact}</td><td className="px-3"><StatusPill tone={tone}>{quote.status}</StatusPill></td><td className="px-3 text-right font-mono text-[11px] font-medium tabular-nums">{money(calculateQuoteTotals(quote).total, quote.currency)}</td><td className="px-3 text-[10px] text-muted">{shortDate(quote.validUntil)}</td><td className="px-4"><button onClick={() => onOpen(quote)} className="rounded-md px-2.5 py-1.5 text-[10px] font-medium text-[#0f4ba3] hover:bg-[#eef2f8]">Open <ArrowRight size={11} className="ml-1 inline"/></button></td></tr>; })}{rows.length === 0 && <tr><td colSpan={7} className="py-16 text-center text-[12px] text-muted">No quotations created yet.</td></tr>}</tbody></table></div></Card>
+    <Card className="mb-4 space-y-3 p-4">
+      <div className="grid gap-2 sm:grid-cols-3">
+        <Field label="Filter by column"><select className={selectClass} value={field} onChange={e => { setField(e.target.value as QuoteFilterField); setSelected([]); }}>{quoteFilterFields.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
+        <Field label="Contains"><input className={inputClass} value={query} onChange={e => { setQuery(e.target.value); setSelected([]); }} placeholder="Enter a value"/></Field>
+        <Field label="Status"><select className={selectClass} value={status} onChange={e => { setStatus(e.target.value); setSelected([]); }}>{["All statuses", "Draft", "Sent", "Accepted", "Expired"].map(x => <option key={x}>{x}</option>)}</select></Field>
+      </div>
+      <div className="flex flex-wrap gap-3 border-t border-line pt-3">
+        <span className="text-[11px] font-semibold">Visible columns</span>
+        {quoteFilterFields.map(option => <label key={option.value} className="flex items-center gap-1 text-[10px]"><input type="checkbox" checked={columns.includes(option.value)} disabled={columns.length === 1 && columns.includes(option.value)} onChange={e => setColumns(current => e.target.checked ? [...current, option.value] : current.filter(c => c !== option.value))}/>{option.label}</label>)}
+      </div>
+      <div className="flex flex-wrap items-end gap-2 border-t border-line pt-3">
+        <Field label="Personal view"><select className={selectClass} value={activeView} onChange={e => {
+          const name = e.target.value; setActiveView(name); setSelected([]);
+          const view = views.find(v => v.name === name);
+          if (view) { setField(view.field); setQuery(view.query); setStatus(view.status); setColumns(view.columns?.length ? view.columns : defaultColumns); }
+          else { setField("number"); setQuery(""); setStatus("All statuses"); setColumns(defaultColumns); }
+        }}><option value="">Default view</option>{views.map(v => <option key={v.name}>{v.name}</option>)}</select></Field>
+        <input className="h-9 rounded border border-line px-2 text-[12px]" placeholder="View name" value={viewName} onChange={e => setViewName(e.target.value)}/>
+        <ActionButton variant="secondary" disabled={!viewName.trim() || !userEmail} onClick={() => {
+          const name = viewName.trim(); if (!name || name === "Default view") return;
+          saveViews([...views.filter(v => v.name !== name), { name, field, query, status, columns }]); setActiveView(name); setViewName("");
+        }}>Save view</ActionButton>
+        <ActionButton variant="secondary" disabled={!activeView} onClick={() => { saveViews(views.filter(v => v.name !== activeView)); setActiveView(""); }}>Remove view</ActionButton>
+      </div>
+    </Card>
+    <div className="mb-3 flex items-center gap-3"><span className="text-[11px] text-muted">{rows.length} quotations · {selectedVisible.length} selected</span>
+      <ActionButton variant="secondary" icon={Trash2} disabled={!canWrite || !selectedVisible.length} onClick={() => remove(selectedVisible)}>Delete selected</ActionButton>
+    </div>
+    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2] text-[10px] font-semibold">
+      <th className="px-3"><input aria-label="Select all visible quotations" type="checkbox" disabled={!canWrite} checked={rows.length > 0 && selectedVisible.length === rows.length} onChange={e => setSelected(e.target.checked ? rows.map(q => q.id) : [])}/></th>
+      {columns.map(key => <th key={key} className="px-3">{quoteFilterFields.find(f => f.value === key)?.label}</th>)}<th className="px-3">Actions</th>
+    </tr></thead><tbody className="divide-y divide-line">{rows.map(quote => <tr key={quote.id} className="h-14 text-[11px] hover:bg-[#fafafa]">
+      <td className="px-3"><input type="checkbox" aria-label={"Select " + quote.number} disabled={!canWrite} checked={selected.includes(quote.id)} onChange={e => setSelected(current => e.target.checked ? [...current, quote.id] : current.filter(id => id !== quote.id))}/></td>
+      {columns.map(key => <td key={key} className="px-3">{key === "number" ? <button className="text-left font-semibold text-[#183561]" onClick={() => onOpen(quote)}>{quote.title}<span className="block font-mono text-[9px] text-muted">{quote.number}</span></button> : key === "total" ? money(calculateQuoteTotals(quote).total, quote.currency) : key === "validUntil" ? shortDate(quote.validUntil) : String(quote[key] ?? "")}</td>)}
+      <td className="px-3"><div className="flex gap-2"><button className="text-[#0f4ba3]" onClick={() => onOpen(quote)}>Open</button><button disabled={!canWrite} className="text-red-700 disabled:opacity-40" onClick={() => remove([quote.id])}>Delete</button></div></td>
+    </tr>)}{!rows.length && <tr><td colSpan={8} className="py-10 text-center text-[12px] text-muted">No matching quotations.</td></tr>}</tbody></table></div></Card>
   </>;
 }
 
@@ -1369,7 +1482,19 @@ function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onUploadRef
             <Field label="Bill to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.billTo} onChange={e => onUpdate(current => ({ ...current, billTo: e.target.value }))}/></Field>
             <Field label="Ship to · address and contact phone"><textarea disabled={!canWrite} className={textAreaClass} value={`${quote.shipTo}${quote.contactPhone ? `\nPhone: ${quote.contactPhone}` : ""}`} onChange={e => { const [address, phone] = e.target.value.split(/\nPhone:\s*/i, 2); onUpdate(current => ({ ...current, shipTo: address, contactPhone: phone ?? "" })); }}/></Field>
           </div>
-          <div className="mt-3 max-w-xl"><Field label="Payment terms"><textarea disabled={!canWrite} rows={2} maxLength={500} className={textAreaClass} value={quote.paymentTerms ?? ""} onChange={event => onUpdate(current => ({ ...current, paymentTerms: event.target.value }))} placeholder="e.g. 50% advance, balance within 30 days"/></Field></div>
+          <div className="mt-3 max-w-xl space-y-3">
+            <Field label="Payment terms"><input disabled={!canWrite} list="payment-term-options" className={inputClass} maxLength={500} value={quote.paymentTerms ?? ""} onChange={e => onUpdate(current => ({ ...current, paymentTerms: e.target.value }))} placeholder="Select a term or type your own"/>
+              <datalist id="payment-term-options">{Array.from(new Set(["100% advance", "50% advance, 50% on delivery", "Net 15 days", "Net 30 days", "Net 60 days", "Cash on delivery", ...state.quotations.map(q => q.paymentTerms?.trim() ?? "").filter(Boolean)])).map(term => <option key={term} value={term}/>)}</datalist>
+            </Field>
+            <Field label="Quotation note"><textarea disabled={!canWrite} className={textAreaClass} maxLength={2000} value={quote.quotationNote ?? ""} onChange={e => onUpdate(current => ({ ...current, quotationNote: e.target.value }))}/></Field>
+            <label className="flex items-center gap-2 text-[11px]"><input disabled={!canWrite} type="checkbox" checked={quote.showQuotationNote ?? false} onChange={e => onUpdate(current => ({ ...current, showQuotationNote: e.target.checked }))}/>Show note on quotation PDF</label>
+            <Field label="Delivery note"><textarea disabled={!canWrite} className={textAreaClass} maxLength={2000} value={quote.deliveryNote ?? ""} onChange={e => onUpdate(current => ({ ...current, deliveryNote: e.target.value }))}/></Field>
+            <label className="flex items-center gap-2 text-[11px]"><input disabled={!canWrite} type="checkbox" checked={quote.showDeliveryNote ?? false} onChange={e => onUpdate(current => ({ ...current, showDeliveryNote: e.target.checked }))}/>Show note on delivery PDF</label>
+            <Field label="Shipment status"><input disabled={!canWrite} list="shipment-status-options" className={inputClass} value={quote.shipmentStatus ?? ""} onChange={e => onUpdate(current => ({ ...current, shipmentStatus: e.target.value }))} placeholder="Select or enter shipment status"/>
+              <datalist id="shipment-status-options">{["Shipped Partially", "Final Shipment", "Pending Shipment", "In Transit", "Delivered"].map(status => <option key={status} value={status}/>)}</datalist>
+            </Field>
+            <label className="flex items-center gap-2 text-[11px]"><input disabled={!canWrite} type="checkbox" checked={quote.showShipmentStatus ?? true} onChange={e => onUpdate(current => ({ ...current, showShipmentStatus: e.target.checked }))}/>Show shipment status on delivery PDF</label>
+          </div>
           {pdfFormat === "technical" && !hasDatasheetUrl && <p className="mt-3 text-[10px] text-[#8a6110]">Add a valid HTTP(S) datasheet link to at least one item line to enable the technical PDF.</p>}
         </Card>
         <AttachmentReferences attachments={quote.attachments} canWrite={canWrite} onUpload={onUploadReference}/>

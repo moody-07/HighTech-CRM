@@ -131,6 +131,12 @@ export interface Quotation {
   contactEmail: string;
   contactPhone?: string;
   paymentTerms?: string;
+  quotationNote?: string;
+  showQuotationNote?: boolean;
+  deliveryNote?: string;
+  showDeliveryNote?: boolean;
+  shipmentStatus?: string;
+  showShipmentStatus?: boolean;
   showAuthorization?: boolean;
   showSignature?: boolean;
   datasheetUrl?: string;
@@ -229,6 +235,7 @@ export type QuoteLayoutElement = {
   tableRowBackground?: string;
   tableAlternateRowColor?: string;
   tableBorderColor?: string;
+  tableBorderWidth?: number;
   tableShowOuterBorder?: boolean;
   tableAutoRowHeight?: boolean;
   dateFormat?: 'short' | 'iso' | 'day-first' | 'long' | 'month-first';
@@ -672,4 +679,12 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
     customers: state.customers ?? defaults.customers,
     vendors: state.vendors ?? defaults.vendors,
   };
+}
+
+export function quoteTableBorderColor(element: QuoteLayoutElement) {
+  const color = element.tableBorderColor;
+  return !color || color.toLowerCase() === "#c9cacc" ? "#8993a2" : color;
+}
+export function quoteTableBorderWidth(element: QuoteLayoutElement) {
+  return Math.max(0.1, Math.min(2, element.tableBorderWidth ?? 0.45));
 }
