@@ -347,7 +347,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
 
   const itemValue = (binding: string, item: QuoteItem, index: number) => {
-    if (binding === "number") return String(index + 1);
+    if (binding === "number") return String(index + 1).padStart(2, "0");
     if (binding === "partNo") return item.sku || "—";
     if (binding === "description") return item.description || "—";
     if (binding === "quantity") return String(item.quantity);

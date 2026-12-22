@@ -579,6 +579,26 @@ export default function RdlQuotationDesigner({
               <div className="mt-2 grid grid-cols-2 gap-2">{(["tableTotalsBackground", "tableTotalsTextColor", "tableBorderColor"] as const).map((key, index) => <label key={key} className="flex items-center justify-between gap-1 text-[7px] text-muted">{["Row fill", "Row text", "Grid/border"][index]}<input disabled={disabled} type="color" value={selected[key] ?? ["#f2f2f2", "#0f4ba3", "#c9cacc"][index]} onChange={event => update(selected.id, { [key]: event.target.value })} className="h-6 w-7"/></label>)}</div>
             </> : selected.tableType === "terms" ? <>
               <legend className="mb-1 text-[8px] font-medium text-muted">Terms & Conditions table</legend>
+              <div className="space-y-1">
+                <p className="text-[8px] font-medium text-muted">Visible columns</p>
+                {([["label", "No."], ["text", "Terms & Conditions"]] as const).map(([binding, label]) => {
+                  const columns = selected.columns ?? ["No.", "Terms & Conditions"];
+                  const bindings = selected.columnBindings?.length === columns.length ? selected.columnBindings : ["label", "text"];
+                  const checked = bindings.includes(binding);
+                  return <label key={binding} className="flex items-center gap-1 text-[9px]">
+                    <input type="checkbox" disabled={disabled || (checked && bindings.length === 1)} checked={checked} onChange={event => {
+                      if (event.target.checked) {
+                        const nextColumns = [...columns, label];
+                        const nextBindings = [...bindings, binding];
+                        update(selected.id, { columns: nextColumns, columnBindings: nextBindings, columnWidths: nextBindings.map(key => key === "label" ? 10 : 90) });
+                      } else {
+                        const index = bindings.indexOf(binding);
+                        update(selected.id, { columns: columns.filter((_, i) => i !== index), columnBindings: bindings.filter((_, i) => i !== index), columnWidths: [100] });
+                      }
+                    }}/>{label}
+                  </label>;
+                })}
+              </div>
               {renderColumnOrderControls(selected)}
               <div className="max-h-48 space-y-1.5 overflow-auto pr-1">
                 {(selected.termsRows ?? []).map((row, rowIndex) => (
