@@ -4,6 +4,7 @@ export interface QuoteTotals {
   costSubtotal: number;
   markupAmount: number;
   subtotal: number;
+  shippingTotal: number;
   taxAmount: number;
   total: number;
   costInQuoteCurrency: number;
@@ -24,16 +25,22 @@ export function quoteLineTotal(item: QuoteItem, fxRate: number): number {
   return quoteUnitPrice(item, fxRate) * Math.max(0, item.quantity);
 }
 
+export function quoteShippingTotal(item: QuoteItem): number {
+  return Math.max(0, Number(item.shipCostPerUnit) || 0) * Math.max(0, item.quantity);
+}
+
 export function calculateQuoteTotals(quote: Pick<Quotation, "items" | "fxRate" | "taxPercent">): QuoteTotals {
   const fxRate = Number.isFinite(quote.fxRate) && quote.fxRate > 0 ? quote.fxRate : 1;
   let costSubtotal = 0;
   let subtotal = 0;
   let taxAmount = 0;
+  let shippingTotal = 0;
 
   for (const item of quote.items) {
     costSubtotal += quoteUnitCost(item, fxRate) * Math.max(0, item.quantity);
     const lineTotal = quoteLineTotal(item, fxRate);
     subtotal += lineTotal;
+    shippingTotal += quoteShippingTotal(item);
     taxAmount += lineTotal * Math.max(0, item.lineTaxPercent ?? quote.taxPercent) / 100;
   }
 
@@ -41,8 +48,9 @@ export function calculateQuoteTotals(quote: Pick<Quotation, "items" | "fxRate" |
     costSubtotal,
     markupAmount: subtotal - costSubtotal,
     subtotal,
+    shippingTotal,
     taxAmount,
-    total: subtotal + taxAmount,
+    total: subtotal + shippingTotal + taxAmount,
     costInQuoteCurrency: costSubtotal,
   };
 }

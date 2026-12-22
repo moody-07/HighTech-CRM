@@ -37,6 +37,8 @@ const stateInput = z.object({
   quotations: z.array(z.record(z.string(), z.unknown())).max(5000),
   customers: z.array(z.record(z.string(), z.unknown())).max(10000).optional(),
   vendors: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),
+  tenderPortals: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),
+  tenders: z.array(z.record(z.string(), z.unknown())).max(20000).optional(),
 }).strict();
 
 const outlookInput = z.object({

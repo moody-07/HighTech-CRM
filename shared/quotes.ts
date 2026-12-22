@@ -1,3 +1,5 @@
+import type { TenderPortal, TenderRecord } from "./tendering";
+
 export type ActivityKind = "note" | "email" | "phone" | "message";
 export type CurrencyCode = "USD" | "IQD" | "EUR" | "GBP";
 export type ProductSource = "quickbooks" | "write_in";
@@ -199,7 +201,7 @@ export function nextAvailableQuotationNumber(quotations: Pick<Quotation, "number
   return { number: buildQuotationNumber(settings, sequence), sequence };
 }
 
-export type QuoteTotalRow = "costSubtotal" | "markupAmount" | "subtotal" | "discount" | "tax" | "grandTotal";
+export type QuoteTotalRow = "costSubtotal" | "markupAmount" | "subtotal" | "shipping" | "discount" | "tax" | "grandTotal";
 export type QuoteInfoRow = "quoteNumber" | "quoteDate" | "validUntil" | "preparedBy" | "clientReference" | "quickbooksQuoteNumber" | "currency" | "exchangeRate";
 export interface QuoteTermRow { id: string; label: string; text: string; binding?: string }
 
@@ -347,6 +349,8 @@ export interface ExportFieldOptions {
 }
 
 export interface WorkspaceState {
+  tenderPortals: TenderPortal[];
+  tenders: TenderRecord[];
   settings: {
     workspaceName: string;
     baseCurrency: CurrencyCode;
@@ -409,7 +413,7 @@ export const DEFAULT_EXPORT_FIELDS: ExportFieldOptions = {
   showDiscount: false,
   showUnitPrice: true,
   showLineTotal: true,
-  showShippingCost: false,
+  showShippingCost: true,
   showTax: true,
   showWarranty: false,
   showAvailability: false,
@@ -470,7 +474,7 @@ export const HIGH_TECH_GROUP_QUOTE_LAYOUT: QuoteLayoutElement[] = [
   templateText("htg-details-heading", "QUOTATION DETAILS", 52.2, 23, 38, 2.3, { fontSize: 7.8, color: "#183561", bold: true }),
   { id: "htg-quote-info", kind: "table", tableType: "quoteInfo", zone: "body", x: 53.5, y: 25.7, width: 37, height: 12, text: "Quotation details", binding: "", fontFamily: "Manrope", fontSize: 7.5, color: "#0f4ba3", background: "#ffffff", bold: false, align: "left", columns: ["Field", "Value"], columnWidths: [42, 58], columnBindings: ["label", "value"], quoteInfoRows: ["quoteNumber", "quoteDate", "validUntil", "preparedBy"], tableTotalsBackground: "#f2f2f2", tableTotalsTextColor: "#0f4ba3", tableBorderColor: "#c9cacc" },
   { id: "htg-products", kind: "table", tableType: "items", zone: "body", x: 9.5, y: 41, width: 82, height: 38, text: "Quotation items", binding: "", fontFamily: "Manrope", fontSize: 8, color: "#30343b", background: "#f2f2f2", bold: false, align: "left", columns: ["No.", "Description", "Part No.", "Quantity", "Unit", "Availability", "Warranty", "Unit Price", "Amount"], columnWidths: [5, 28, 8, 6, 5, 12, 10, 13, 13], columnBindings: ["number", "description", "partNo", "quantity", "unit", "availability", "warranty", "unitPrice", "amount"], tableHeaderBackground: "#183561", tableHeaderColor: "#ffffff", tableRowBackground: "#ffffff", tableAlternateRowColor: "#f2f2f2", tableBorderColor: "#c9cacc" },
-  { id: "htg-totals", kind: "table", tableType: "totals", zone: "body", x: 54, y: 80, width: 37.5, height: 10, text: "Quotation totals", binding: "", fontFamily: "Manrope", fontSize: 8, color: "#6b6e73", background: "#ffffff", bold: false, align: "left", columns: ["Label", "Amount"], columnWidths: [70, 30], columnBindings: ["label", "value"], totalRows: ["subtotal", "discount", "tax", "grandTotal"], tableTotalsBackground: "#ffffff", tableTotalsTextColor: "#6b6e73", tableHeaderBackground: "#183561", tableHeaderColor: "#ffffff", tableBorderColor: "#c9cacc" },
+  { id: "htg-totals", kind: "table", tableType: "totals", zone: "body", x: 54, y: 80, width: 37.5, height: 10, text: "Quotation totals", binding: "", fontFamily: "Manrope", fontSize: 8, color: "#6b6e73", background: "#ffffff", bold: false, align: "left", columns: ["Label", "Amount"], columnWidths: [70, 30], columnBindings: ["label", "value"], totalRows: ["subtotal", "shipping", "discount", "tax", "grandTotal"], tableTotalsBackground: "#ffffff", tableTotalsTextColor: "#6b6e73", tableHeaderBackground: "#183561", tableHeaderColor: "#ffffff", tableBorderColor: "#c9cacc" },
   templateText("htg-terms-heading", "TERMS & CONDITIONS", 9.5, 15, 80, 2.5, { fontSize: 8, color: "#183561", bold: true, pageNumber: 2 }),
   { id: "htg-terms-table", kind: "table", tableType: "terms", zone: "body", x: 9.5, y: 18.2, width: 82, height: 27, text: "Terms & Conditions", binding: "", fontFamily: "Manrope", fontSize: 8.2, color: "#30343b", background: "#ffffff", bold: false, align: "left", columns: ["No.", "Terms & Conditions"], columnWidths: [10, 90], columnBindings: ["label", "text"], termsRows: [
     { id: "validity", label: "1", text: "Validity: This quotation is valid through the expiry date shown on page one." },
@@ -566,6 +570,8 @@ export const DEFAULT_WORKSPACE_STATE: WorkspaceState = {
   quotations: [],
   customers: [],
   vendors: [],
+  tenderPortals: [],
+  tenders: [],
 };
 
 export function cloneDefaultWorkspaceState(): WorkspaceState {
@@ -678,6 +684,8 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
     quotations,
     customers: state.customers ?? defaults.customers,
     vendors: state.vendors ?? defaults.vendors,
+    tenderPortals: state.tenderPortals ?? defaults.tenderPortals,
+    tenders: state.tenders ?? defaults.tenders,
   };
 }
 

@@ -49,7 +49,7 @@ const DELIVERY_ITEM_COLUMN_OPTIONS = [
 
 const TOTAL_ROW_OPTIONS: Array<{ key: QuoteTotalRow; label: string }> = [
   { key: "costSubtotal", label: "Cost subtotal" }, { key: "markupAmount", label: "Markup amount" },
-  { key: "subtotal", label: "Subtotal" }, { key: "discount", label: "Discount" }, { key: "tax", label: "Tax" }, { key: "grandTotal", label: "Grand total" },
+  { key: "subtotal", label: "Subtotal" }, { key: "shipping", label: "Shipping total" }, { key: "discount", label: "Discount" }, { key: "tax", label: "Tax" }, { key: "grandTotal", label: "Grand total" },
 ];
 
 const QUOTE_INFO_OPTIONS: Array<{ key: QuoteInfoRow; label: string }> = [

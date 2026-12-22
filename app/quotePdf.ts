@@ -1,4 +1,4 @@
-import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
+import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice, quoteShippingTotal } from "@shared/quoteMath";
 import {
   areQuotationAddressesSame,
   HIGH_TECH_GROUP_DELIVERY_LAYOUT,
@@ -274,6 +274,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       if (technical) return !restrictedColumnBindings.has(column.binding) && !TECHNICAL_RESTRICTED.test(column.label);
       return itemColumnVisible(column.binding);
     });
+    if (!technical && totals.shippingTotal > 0 && !visible.some(column => column.binding === "shippingCost") && element.id === "htg-products") visible.push({ label: "Shipping cost", index: -2, binding: "shippingCost" });
     return technical && !visible.some(column => column.binding === "datasheet") ? [...visible, { label: "Datasheet", index: -1, binding: "datasheet" }] : visible;
   };
 
@@ -434,14 +435,21 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (binding === "tax") { const rate = item.lineTaxPercent ?? quote.taxPercent; return rate > 0 ? `${rate}%` : "—"; }
     if (binding === "unitCost") return MONEY(item.unitCost * quote.fxRate * conversionFactor, targetCurrency);
     if (binding === "markup") return `${item.markupPercent}%`;
-    if (binding === "shippingCost") return MONEY((item.shipCostPerUnit ?? 0) * item.quantity * conversionFactor, targetCurrency);
+    if (binding === "shippingCost") return MONEY(quoteShippingTotal(item) * conversionFactor, targetCurrency);
     if (binding === "quantityToShip") return String(quantityToBeDelivered(item));
     if (binding === "quantityShipped") return String(item.quantityShipped ?? 0);
     if (binding === "quantityInvoiced") return String(item.quantityInvoiced ?? 0);
     return "";
   };
 
-  const visibleTotalRows = (element: QuoteLayoutElement) => (technical ? [] : element.totalRows ?? []).filter(row => {
+  const visibleTotalRows = (element: QuoteLayoutElement) => {
+    const rows = [...(element.totalRows ?? [])];
+    if (element.id === "htg-totals" && totals.shippingTotal > 0 && !rows.includes("shipping")) {
+      const index = rows.indexOf("grandTotal");
+      rows.splice(index < 0 ? rows.length : index, 0, "shipping");
+    }
+    return (technical ? [] : rows).filter(row => {
+    if (row === "shipping") return totals.shippingTotal > 0;
     if (row === "costSubtotal") return fields.showCostSubtotal;
     if (row === "markupAmount") return fields.showMarkupAmount;
     if (row === "subtotal") return fields.showSubtotal;
@@ -449,11 +457,13 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (row === "tax") return fields.showTaxTotal && showTax;
     if (row === "grandTotal") return fields.showGrandTotal;
     return false;
-  });
+    });
+  };
 
   const totalValue = (row: NonNullable<QuoteLayoutElement["totalRows"]>[number]) => {
     if (row === "costSubtotal") return MONEY(totals.costSubtotal * conversionFactor, targetCurrency);
     if (row === "markupAmount") return MONEY(totals.markupAmount * conversionFactor, targetCurrency);
+    if (row === "shipping") return MONEY(totals.shippingTotal * conversionFactor, targetCurrency);
     if (row === "subtotal") return MONEY(totals.subtotal * conversionFactor, targetCurrency);
     if (row === "discount") return MONEY(discountAmount * conversionFactor, targetCurrency);
     if (row === "tax") return MONEY(totals.taxAmount * conversionFactor, targetCurrency);
@@ -488,7 +498,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const sum = weights.reduce((a, b) => a + Math.max(1, b), 0);
     const widths = weights.map(weight => wOf(element.width) * Math.max(1, weight) / sum);
     const cells = rows.map(row => bindings.map(binding => binding === "value" ? totalValue(row) :
-      element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
+      element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
     return measureRows(element, cells, hOf(element.height) / rows.length, widths);
   };
   const totalHeightPercent = (element: QuoteLayoutElement) => totalRowHeights(element).reduce((a, b) => a + b, 0) * 100 / pageHeight;
@@ -616,7 +626,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       doc.setFont(family, (family === "Manrope" || family === "Manrope Attached" || family === "helvetica" || family === "times" || family === "courier") && isBold ? "bold" : "normal");
       doc.setFontSize(Math.max(5.2, element.fontSize));
       doc.setTextColor(grandTotal ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color);
-      const label = element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row]);
+      const label = element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row]);
       const amount = totalValue(row);
       let cellX = x;
       bindings.forEach((binding, colIndex) => {

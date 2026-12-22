@@ -4,6 +4,7 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, publicProcedure, router, workspaceMemberProcedure } from "./_core/trpc";
 import * as crmDb from "./crmDb";
+import { searchPrices } from "./priceSearch";
 
 const entityTypeSchema = z.enum(["contact", "company", "deal"]);
 const stageColorSchema = z.enum(["slate", "blue", "indigo", "amber", "emerald", "rose"]);
@@ -24,6 +25,9 @@ const taskPrioritySchema = z.enum(["low", "medium", "high"]);
 const presetKeySchema = z.enum(["b2b_sales", "agency", "fundraising", "recruiting"]);
 
 export const appRouter = router({
+  priceSearch: workspaceMemberProcedure
+    .input(z.object({ query: z.string().trim().min(2).max(100) }))
+    .mutation(({ input }) => searchPrices(input.query)),
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
