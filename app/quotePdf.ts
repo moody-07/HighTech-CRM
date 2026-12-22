@@ -410,7 +410,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const widths = rawWidths.map(value => width * value / widthSum);
     const color = element.tableHeaderBackground ?? element.background ?? brandColor;
     const textColor = element.tableHeaderColor ?? "#ffffff";
-    const auto = element.tableAutoRowHeight === true;
+    const auto = element.tableAutoRowHeight !== false;
     const fontSize = Math.max(5.2, element.fontSize);
     const lineHeight = fontSize * doc.getLineHeightFactor() / doc.internal.scaleFactor;
     const baseline = auto ? fontSize / doc.internal.scaleFactor + 1 : Math.min(baseHeight - 1, element.fontSize * 0.42);
@@ -636,7 +636,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
   const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
-    const auto = element.tableAutoRowHeight === true;
+    const auto = element.tableAutoRowHeight !== false;
     const tablePage = { ...element, x: auto ? element.x : 9.5, y: 16, width: auto ? element.width : 82, height: 75 };
     const chunkSize = Math.max(1, Math.floor((pageHeight - 68) / 8));
     let index = startIndex, line = 0;
@@ -671,7 +671,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       else if (element.kind === "table" && element.tableType === "terms") drawTermsTable(element);
       else if (element.kind === "table") {
         const result = drawTable(element, quote.items, 0, quote.items.length);
-        if (element.tableAutoRowHeight && result.nextIndex < quote.items.length) overflow.push({ element, index: result.nextIndex });
+        if (element.tableAutoRowHeight !== false && result.nextIndex < quote.items.length) overflow.push({ element, index: result.nextIndex });
       }
       else if (element.kind === "image" || element.kind === "shape") drawImageOrShape(element);
       else drawTextElement(element);
