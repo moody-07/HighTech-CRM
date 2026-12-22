@@ -272,7 +272,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "supplier contact information": supplier.contactSummary,
       "datasheet": "",
       "page number": `Page ${doc.getCurrentPageInfo().pageNumber} of ${doc.getNumberOfPages()}`,
-      "document heading": technical ? (settings.quoteTechnicalHeading || "TECHNICAL QUOTATION") : (settings.quoteDocumentHeading ? `${settings.quoteDocumentHeading} · ${targetCurrency}` : `Quotation · ${targetCurrency}`),
+      "document heading": technical ? (settings.quoteTechnicalHeading || "TECHNICAL QUOTATION") : (settings.quoteDocumentHeading || "Quotation"),
       "authorized person": `${settings.quoteAuthorizedPersonLabel || "Authorized person"}: ____________________`,
       "signature": `${settings.quoteSignatureLabel || "Signature"}: ____________________`,
     };
@@ -631,7 +631,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
-  doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : `Quotation ${targetCurrency}`}`, subject: quote.number });
+  doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : (settings.quoteDocumentHeading || "Quotation")}`, subject: quote.number });
   const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
