@@ -3,7 +3,6 @@
 import RdlQuotationDesigner from "./RdlQuotationDesigner";
 import { createDeliveryRequestPdf, createQuotationPdf } from "./quotePdf";
 import { calculateQuoteTotals, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
-import { normalizePowerBiEmbedUrl } from "@shared/powerBi";
 import {
   cloneDefaultWorkspaceState,
   DEFAULT_USD_TO_IQD_RATE,
@@ -1059,7 +1058,7 @@ export default function CRMWorkspace() {
             updateState(current => ({ ...current, opportunities: current.opportunities.filter(item => item.id !== selectedOpportunity.id), quotations: current.quotations.map(quote => quote.opportunityId === selectedOpportunity.id ? { ...quote, opportunityId: "" } : quote) }));
             setSelectedOpportunityId(null);
           }}>Delete opportunity</ActionButton></div>}
-          {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent} canAdmin={isAdmin && persistent} onPowerBiEmbedUrlChange={url => updateState(current => ({ ...current, settings: { ...current.settings, powerBiEmbedUrl: url } }))}/>}
+          {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent}/>}
           {section === "opportunities" && (selectedOpportunity ? <OpportunityDetailView state={state} opportunity={selectedOpportunity} canWrite={canWrite && persistent} onBack={() => setSelectedOpportunityId(null)} onCreateQuote={() => openQuoteForOpportunity(selectedOpportunity)} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }} onUploadReference={file => uploadReference("opportunity", selectedOpportunity.id, file)} onStageChange={stage => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === selectedOpportunity.id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))}/> : <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onOpenOpportunity={item => setSelectedOpportunityId(item.id)} onCreateQuote={openQuoteForOpportunity} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }}/>) }
           {section === "quotations" && (selectedQuote ? <QuotationEditor quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
             : <QuotationsView state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
@@ -1225,28 +1224,7 @@ export default function CRMWorkspace() {
   );
 }
 
-function OverviewView({ state, openNewQuote, newOpportunity, navigate, canWrite, canAdmin, onPowerBiEmbedUrlChange }: { state: WorkspaceState; openNewQuote: () => void; newOpportunity: () => void; navigate: (section: Section) => void; canWrite: boolean; canAdmin: boolean; onPowerBiEmbedUrlChange: (url: string) => void }) {
-  const savedPowerBiUrl = normalizePowerBiEmbedUrl(state.settings.powerBiEmbedUrl || "") || "";
-  const [powerBiDraft, setPowerBiDraft] = useState(savedPowerBiUrl);
-  const [powerBiMessage, setPowerBiMessage] = useState("");
-  useEffect(() => { setPowerBiDraft(savedPowerBiUrl); }, [savedPowerBiUrl]);
-  const savePowerBiEmbed = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const entered = powerBiDraft.trim();
-    if (!entered) {
-      onPowerBiEmbedUrlChange("");
-      setPowerBiMessage("Power BI embed removed. Workspace changes save automatically.");
-      return;
-    }
-    const validated = normalizePowerBiEmbedUrl(entered);
-    if (!validated) {
-      setPowerBiMessage("Use the HTTPS link from Power BI’s “Embed report → Website or portal” dialog. Public “Publish to web” links aren’t accepted.");
-      return;
-    }
-    onPowerBiEmbedUrlChange(validated);
-    setPowerBiDraft(validated);
-    setPowerBiMessage("Secure Power BI report saved. Workspace changes save automatically.");
-  };
+function OverviewView({ state, openNewQuote, newOpportunity, navigate, canWrite }: { state: WorkspaceState; openNewQuote: () => void; newOpportunity: () => void; navigate: (section: Section) => void; canWrite: boolean }) {
   const openOpps = state.opportunities.filter(item => !["Won", "Lost"].includes(item.stage));
   const pipelineValue = openOpps.reduce((total, item) => total + item.amount, 0);
   const quoteValue = state.quotations.reduce((total, quote) => total + calculateQuoteTotals(quote).total / Math.max(0.000001, quote.fxRate), 0);
@@ -1267,26 +1245,6 @@ function OverviewView({ state, openNewQuote, newOpportunity, navigate, canWrite,
       <Metric label="Quotation value" value={money(quoteValue)} detail={`${state.quotations.length} quotations created`} icon={Calculator} accent="violet"/>
       <Metric label="SharePoint accounts" value={state.customers.length.toString()} detail={`${waiting} quotations awaiting response`} icon={Building2} accent="green"/>
     </div>
-    <Card className="mt-5 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
-        <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eef2f8] text-[#183561]"><Globe2 size={16}/></div><div><h2 className="text-[13px] font-semibold text-[#183561]">Power BI dashboard</h2><p className="mt-0.5 text-[10px] text-muted">Live charts from your secured Power BI report</p></div></div>
-        {savedPowerBiUrl && <a href={savedPowerBiUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#0f4ba3] hover:underline"><Link2 size={13}/>Open report</a>}
-      </div>
-      {savedPowerBiUrl ? <iframe title="Embedded Power BI report" src={savedPowerBiUrl} allowFullScreen loading="lazy" className="h-[68vh] min-h-[500px] w-full border-0 bg-white"/> : <div className="flex min-h-36 flex-col items-center justify-center px-6 py-8 text-center"><p className="text-[12px] font-semibold text-[#183561]">No Power BI report connected yet</p><p className="mt-1 max-w-lg text-[11px] leading-5 text-muted">{canAdmin ? "An admin can add a secure Power BI embed link below. Your charts will then appear here." : "Ask a workspace admin to connect the team’s secure Power BI report here."}</p></div>}
-      {canAdmin && <details open={!savedPowerBiUrl} className="border-t border-line bg-[#fafafa] px-5 py-4">
-        <summary className="cursor-pointer text-[11px] font-medium text-[#183561]">{savedPowerBiUrl ? "Change Power BI report" : "Connect a Power BI report"}</summary>
-        <form onSubmit={savePowerBiEmbed} className="mt-3 space-y-3">
-          <Field label="Secure Power BI embed URL" hint="In Power BI, choose File → Embed report → Website or portal and copy the embed link (not the full iframe code). Viewers still need permission and licensing in Power BI.">
-            <input type="url" className={inputClass} value={powerBiDraft} onChange={event => setPowerBiDraft(event.target.value)} placeholder="https://app.powerbi.com/reportEmbed?reportId=…" autoComplete="off" spellCheck={false}/>
-          </Field>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p role="status" className="text-[10px] text-muted">{powerBiMessage || "Only HTTPS secure Power BI reportEmbed links are accepted. Public Publish to web links are rejected."}</p>
-            <div className="flex gap-2"><button type="submit" className="h-8 rounded-lg bg-[#183561] px-3 text-[11px] font-medium text-white hover:bg-[#0f4ba3]">Save report</button>{savedPowerBiUrl && <button type="button" onClick={() => { onPowerBiEmbedUrlChange(""); setPowerBiDraft(""); setPowerBiMessage("Power BI embed removed. Workspace changes save automatically."); }} className="h-8 rounded-lg border border-line bg-white px-3 text-[11px] font-medium text-[#4b5563]">Remove</button>}</div>
-          </div>
-          <a href="https://learn.microsoft.com/en-us/power-bi/collaborate-share/service-embed-secure" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[10px] text-[#0f4ba3] hover:underline">Microsoft secure embed guide <ArrowRight size={11}/></a>
-        </form>
-      </details>}
-    </Card>
     <div className="mt-5 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
       <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold text-[#183561]">Recent opportunities</h2><p className="mt-0.5 text-[10px] text-muted">Keep next actions moving</p></div><button onClick={() => navigate("opportunities")} className="text-[11px] font-medium text-[#0f4ba3] hover:underline">View all <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-line">{state.opportunities.slice(0, 4).map(item => <div key={item.id} className="flex items-center gap-3 px-5 py-3.5"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#eef2f8] text-[#0f4ba3]"><Building2 size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{item.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{item.company || "No customer"} · {item.contact || "No contact"}</p></div><StatusPill tone={item.stage === "Negotiation" ? "amber" : item.stage === "Proposal" ? "blue" : item.stage === "Won" ? "green" : "gray"}>{item.stage}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(item.amount, item.currency)}</span></div>)}{state.opportunities.length === 0 && <p className="px-5 py-10 text-center text-[11px] text-muted">No opportunities yet. Create one or flag an email in Outlook.</p>}</div></Card>
       <Card><div className="flex items-center justify-between border-b border-line px-5 py-4"><div><h2 className="text-[13px] font-semibold text-[#183561]">Latest quotations</h2><p className="mt-0.5 text-[10px] text-muted">Documents in progress</p></div><button onClick={() => navigate("quotations")} className="text-[11px] font-medium text-[#0f4ba3] hover:underline">All quotes <ArrowRight size={12} className="ml-1 inline"/></button></div><div className="divide-y divide-line">{state.quotations.slice(0, 4).map(quote => <button key={quote.id} onClick={() => navigate("quotations")} className="flex w-full items-center gap-3 px-5 py-3.5 text-left hover:bg-[#fafafa]"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f1edfd] text-[#8a6ce8]"><FileText size={14}/></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-medium">{quote.title}</p><p className="mt-0.5 truncate text-[10px] text-muted">{quote.number} · {quote.customer}</p></div><StatusPill tone={quote.status === "Accepted" ? "green" : quote.status === "Sent" ? "blue" : "gray"}>{quote.status}</StatusPill><span className="hidden w-24 text-right font-mono text-[11px] tabular-nums sm:block">{money(calculateQuoteTotals(quote).total, quote.currency)}</span></button>)}{state.quotations.length === 0 && <p className="px-5 py-10 text-center text-[11px] text-muted">No quotations created yet.</p>}</div></Card>
