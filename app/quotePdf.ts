@@ -404,6 +404,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const totalsHeight = totalsTables.reduce((height, element) => height + element.height, 0);
   const totalsTop = totalsBottom - totalsHeight;
   let lastItemsPage = 1;
+  let lastRowBottom: number | undefined;
 
   const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number, startLine = 0, continuation = false) => {
     const originalColumns = element.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
@@ -490,11 +491,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       lastItemsPage = doc.getNumberOfPages();
       drawRow(item, nextIndex, yPos, rowHeight, cells.map(lines => lines.slice(nextLine, nextLine + count)), nextLine);
       yPos += rowHeight;
+      lastRowBottom = yPos;
       if (count < remaining) { nextLine += count; break; }
       nextIndex++;
       nextLine = 0;
     }
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto ? yPos - y : height); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, auto || totalsTables.length > 0 ? yPos - y : height); }
     return { nextIndex, nextLine };
   };
 
@@ -645,7 +647,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
 
   doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : (settings.quoteDocumentHeading || "Quotation")}`, subject: quote.number });
-  const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
+  const isTermsTable = (element: QuoteLayoutElement) => element.kind === "table" && element.tableType === "terms";
+  const body = layout.filter(element => element.zone === "body" && !isTermsTable(element) && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
   const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
@@ -677,7 +680,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     else drawTextElement(element);
   }
   if (overflowTable) continueTable(overflowTable, nextItemIndex);
-  const page2Body = layout.filter(item => item.zone === "body" && item.pageNumber === 2 && !(item.kind === "table" && item.tableType === "totals") && isVisible(item)).sort((a, b) => a.y - b.y);
+  const page2Body = layout.filter(item => item.zone === "body" && (item.pageNumber === 2 || isTermsTable(item)) && !(item.kind === "table" && item.tableType === "totals") && isVisible(item)).sort((a, b) => a.y - b.y);
   if (page2Body.length > 0) {
     doc.addPage();
     const overflow: { element: QuoteLayoutElement; index: number }[] = [];
@@ -694,7 +697,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     for (const { element, index } of overflow) continueTable(element, index);
   }
   doc.setPage(lastItemsPage);
-  let totalsY = totalsTop;
+  let totalsY = lastRowBottom === undefined ? totalsTop : lastRowBottom * 100 / pageHeight + 1;
   for (const element of totalsTables) {
     drawTotalsTable({ ...element, y: totalsY });
     totalsY += element.height;
