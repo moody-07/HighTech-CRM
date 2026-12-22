@@ -58,6 +58,26 @@ const QUOTE_INFO_OPTIONS: Array<{ key: QuoteInfoRow; label: string }> = [
 const FONTS = ["Manrope", "Manrope SemiBold", "Manrope Medium", "Manrope Light", "Manrope Attached", "Manrope Attached Medium", "Manrope Attached SemiBold", "Manrope Attached Light", "helvetica", "times", "courier"];
 
 type DesignerElement = QuoteLayoutElement;
+function styledPreview(text: string, element: DesignerElement) {
+  const styles = (element.textStyles ?? []).filter(style => style.text);
+  if (!styles.length) return text;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    let index = -1;
+    let match: typeof styles[number] | undefined;
+    for (const style of styles) {
+      const at = text.indexOf(style.text, cursor);
+      if (at >= 0 && (index < 0 || at < index)) { index = at; match = style; }
+    }
+    if (index < 0 || !match) { parts.push(text.slice(cursor)); break; }
+    if (index > cursor) parts.push(text.slice(cursor, index));
+    parts.push(<span key={index} style={{ color: match.color, fontWeight: match.bold === undefined ? undefined : match.bold ? 700 : 400 }}>{match.text}</span>);
+    cursor = index + match.text.length;
+  }
+  return parts;
+}
+
 type DesignerSnapshot = { elements: DesignerElement[]; headerHeight: number; footerHeight: number };
 type MarqueeRectangle = { left: number; top: number; width: number; height: number };
 
@@ -407,14 +427,14 @@ export default function RdlQuotationDesigner({
     const rows = element.termsRows ?? [];
     return <div className="flex h-full w-full flex-col overflow-hidden" style={{ fontFamily: element.fontFamily }}>
       <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{col}</span>)}
+        {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{styledPreview(col, element)}</span>)}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {rows.slice(0, 7).map((row, index) => {
           const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : row.text;
           const cells = bindings.map(binding => binding === "label" ? row.label : detail);
           return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>
-            {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${element.tableBorderColor ?? "#c9cacc"}` : "none" }}>{cell}</span>)}
+            {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${element.tableBorderColor ?? "#c9cacc"}` : "none" }}>{styledPreview(cell, element)}</span>)}
           </div>;
         })}
       </div>
@@ -540,7 +560,7 @@ export default function RdlQuotationDesigner({
                             <div className={element.tableAutoRowHeight !== false ? "grid items-start py-1" : "grid h-1/2 items-center"} style={{ gridTemplateColumns: tableTracks(element), background: element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${element.tableBorderColor ?? "#c9cacc"}` }}>{index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
                           </div>
                         </div>
-                    : <span className="w-full truncate px-1">{previewText(element)}</span>}
+                    : <span className="w-full truncate px-1">{styledPreview(previewText(element), element)}</span>}
               {selectedIds.length === 1 && selectedIds[0] === element.id && !disabled && <button type="button" aria-label="Resize selected object" onPointerDown={event => startMove(event, element, true)} className="absolute bottom-0 right-0 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-[#183561]"/>}
             </div>;
           })}
@@ -616,11 +636,7 @@ export default function RdlQuotationDesigner({
               <div className="mt-2 grid grid-cols-2 gap-2">{(["tableHeaderBackground", "tableHeaderColor", "tableRowBackground", "tableAlternateRowColor", "tableBorderColor"] as const).map((key, index) => <label key={key} className="flex items-center justify-between gap-1 text-[7px] text-muted">{["Header", "Header text", "Row", "Alternate", "Grid/border"][index]}<input disabled={disabled} type="color" value={selected[key] ?? ["#183561", "#ffffff", "#ffffff", "#f2f2f2", "#c9cacc"][index]} onChange={event => update(selected.id, { [key]: event.target.value })} className="h-6 w-7"/></label>)}</div>
             </> : <>
               <legend className="mb-1 text-[8px] font-medium text-muted">Item table columns · map &amp; reorder</legend>
-              {!isDelivery && <label className="flex items-center gap-1 text-[8px]">
-                <input type="checkbox" disabled={disabled} checked={selected.tableAutoRowHeight ?? true}
-                  onChange={event => update(selected.id, { tableAutoRowHeight: event.target.checked })}/>
-                Automatically expand rows to fit text
-              </label>}
+
               {(selected.columns ?? []).map((column, index) => <div key={`${selected.id}-column-${index}`} className="grid grid-cols-[1fr_1fr_auto_auto_auto] items-center gap-1">
                 <select disabled={disabled} aria-label={`${column} mapped quote field`} value={selected.columnBindings?.[index] ?? itemColumnOptions.find(option => option.label.toLowerCase() === column.toLowerCase())?.key ?? "description"} onChange={event => { const bindings = [...(selected.columnBindings ?? (selected.columns ?? []).map(name => itemColumnOptions.find(option => option.label.toLowerCase() === name.toLowerCase())?.key ?? "description"))]; bindings[index] = event.target.value; update(selected.id, { columnBindings: bindings }); }} className="h-6 min-w-0 rounded border border-line bg-white px-1 text-[7px]">{itemColumnOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select>
                 <input disabled={disabled} aria-label={`${column} printed heading`} value={column} onChange={event => { const columns = [...(selected.columns ?? [])]; columns[index] = event.target.value; update(selected.id, { columns }); }} className="h-6 min-w-0 rounded border border-line px-1 text-[7px]"/>
@@ -634,6 +650,21 @@ export default function RdlQuotationDesigner({
             </>}
             <div className="mt-2 grid grid-cols-2 gap-1 border-t border-line pt-2">{([{ key: "tableShowOuterBorder", label: "Outer border" }, { key: "tableShowRowBorders", label: "Row borders" }, { key: "tableShowColumnBorders", label: "Column borders" }] as const).map(({ key, label }) => <label key={key} className="flex items-center gap-1 text-[7px] text-muted"><input disabled={disabled} type="checkbox" checked={selected[key] ?? true} onChange={event => update(selected.id, { [key]: event.target.checked })}/>{label}</label>)}</div>
           </fieldset>}
+          {selected.kind === "table" && <label className="flex items-center gap-2 text-[10px] text-muted"><input disabled={disabled} type="checkbox" checked={selected.tableAutoRowHeight ?? true} onChange={event => update(selected.id, { tableAutoRowHeight: event.target.checked })}/>Allow automatic row height expansion</label>}
+          {(selected.kind === "field" || selected.kind === "table") && <label className="block text-[10px] text-muted">Date format<select disabled={disabled} value={selected.dateFormat ?? "short"} onChange={event => update(selected.id, { dateFormat: event.target.value as DesignerElement["dateFormat"] })} className="mt-1 w-full rounded border border-line bg-white p-1">
+            <option value="short">Dec 21, 2026</option><option value="iso">2026-12-21</option><option value="day-first">21/12/2026</option><option value="month-first">12/21/2026</option><option value="long">December 21, 2026</option>
+          </select></label>}
+          <div className="space-y-2 rounded border border-line p-2">
+            <p className="text-[10px] font-semibold">Format part of text</p>
+            <p className="text-[9px] text-muted">Enter the exact text to format. Matching text in this object uses these styles.</p>
+            {(selected.textStyles ?? []).map((style, index) => <div key={index} className="flex flex-wrap items-center gap-1">
+              <input disabled={disabled} aria-label="Text to format" value={style.text} placeholder="Text to format" onChange={event => update(selected.id, { textStyles: (selected.textStyles ?? []).map((item, i) => i === index ? { ...item, text: event.target.value } : item) })} className="min-w-0 flex-1 rounded border border-line p-1 text-[10px]"/>
+              <input disabled={disabled} aria-label="Text color" type="color" value={style.color ?? selected.color} onChange={event => update(selected.id, { textStyles: (selected.textStyles ?? []).map((item, i) => i === index ? { ...item, color: event.target.value } : item) })} className="h-6 w-7"/>
+              <label className="text-[9px]"><input disabled={disabled} type="checkbox" checked={style.bold ?? false} onChange={event => update(selected.id, { textStyles: (selected.textStyles ?? []).map((item, i) => i === index ? { ...item, bold: event.target.checked } : item) })}/> Bold</label>
+              <button disabled={disabled} type="button" aria-label="Remove text formatting" onClick={() => update(selected.id, { textStyles: (selected.textStyles ?? []).filter((_, i) => i !== index) })}>×</button>
+            </div>)}
+            <button disabled={disabled} type="button" onClick={() => update(selected.id, { textStyles: [...(selected.textStyles ?? []), { text: "", color: selected.color, bold: selected.bold }] })} className="rounded border border-line px-2 py-1 text-[10px]">Add text formatting</button>
+          </div>
           <div className="grid grid-cols-2 gap-2"><label className="text-[8px] text-muted">Font size<input disabled={disabled} type="number" min="5" max="36" value={selected.fontSize} onChange={event => update(selected.id, { fontSize: Number(event.target.value) })} className="mt-1 h-7 w-full rounded border border-line px-1 text-[9px]"/></label><label className="text-[8px] text-muted">Font<select disabled={disabled} value={selected.fontFamily} onChange={event => update(selected.id, { fontFamily: event.target.value })} className="mt-1 h-7 w-full rounded border border-line bg-white px-1 text-[8px]">{FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select></label></div>
           <div className="flex items-center gap-1"><label className="flex flex-1 items-center gap-1 text-[8px] text-muted">Text <input disabled={disabled} type="color" value={selected.color} onChange={event => update(selected.id, { color: event.target.value })} className="h-7 w-8"/></label><label className="flex flex-1 items-center gap-1 text-[8px] text-muted">Fill <input disabled={disabled} type="color" value={selected.background === "transparent" ? "#ffffff" : selected.background} onChange={event => update(selected.id, { background: event.target.value })} className="h-7 w-8"/></label><button type="button" disabled={disabled} onClick={() => update(selected.id, { bold: !selected.bold })} className={`rounded border px-2 py-1 text-[9px] ${selected.bold ? "bg-[#eef2f8] font-bold" : ""}`}>B</button></div>
           <div className="flex gap-1">{([{ value: "left" as const, Icon: AlignLeft }, { value: "center" as const, Icon: AlignCenter }, { value: "right" as const, Icon: AlignRight }]).map(({ value, Icon }) => <button type="button" key={value} disabled={disabled} onClick={() => update(selected.id, { align: value })} className={`rounded border p-1 ${selected.align === value ? "bg-[#eef2f8]" : ""}`}><Icon size={12}/></button>)}</div>

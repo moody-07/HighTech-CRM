@@ -231,6 +231,8 @@ export type QuoteLayoutElement = {
   tableBorderColor?: string;
   tableShowOuterBorder?: boolean;
   tableAutoRowHeight?: boolean;
+  dateFormat?: 'short' | 'iso' | 'day-first' | 'long' | 'month-first';
+  textStyles?: { text: string; color?: string; bold?: boolean }[];
   tableShowRowBorders?: boolean;
   tableShowColumnBorders?: boolean;
   totalRows?: QuoteTotalRow[];

@@ -11,6 +11,55 @@ import {
 } from "@shared/quotes";
 
 type PdfFormat = "iqd" | "usd" | "technical";
+
+const formatDocumentDate = (value: string, format: QuoteLayoutElement["dateFormat"] = "short") => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const year = date.getUTCFullYear(), month = String(date.getUTCMonth() + 1).padStart(2, "0"), day = String(date.getUTCDate()).padStart(2, "0");
+  if (format === "iso") return `${year}-${month}-${day}`;
+  if (format === "day-first") return `${day}/${month}/${year}`;
+  if (format === "month-first") return `${month}/${day}/${year}`;
+  return new Intl.DateTimeFormat("en-US", { day: "2-digit", month: format === "long" ? "long" : "short", year: "numeric", timeZone: "UTC" }).format(date);
+};
+
+function drawStyledLines(doc: import("jspdf").jsPDF, lines: string[], x: number, y: number, element: QuoteLayoutElement, align: "left" | "right" | "center" = "left") {
+  const styles = (element.textStyles ?? []).filter(style => style.text);
+  if (!styles.length) { doc.text(lines, x, y, { align }); return; }
+  const baseFont = doc.getFont(), baseColor = doc.getTextColor();
+  const lineHeight = doc.getFontSize() * doc.getLineHeightFactor() / doc.internal.scaleFactor;
+  const setStyle = (style?: typeof styles[number]) => {
+    const bold = style?.bold ?? (baseFont.fontStyle.includes("bold"));
+    doc.setFont(baseFont.fontName, bold ? "bold" : "normal");
+    doc.setTextColor(style?.color ?? baseColor);
+  };
+  const joined = lines.join(" ");
+  const marks: (typeof styles[number] | undefined)[] = Array(joined.length);
+  for (const style of styles) {
+    let at = joined.indexOf(style.text);
+    while (at >= 0) {
+      for (let i = at; i < at + style.text.length; i++) if (!marks[i]) marks[i] = style;
+      at = joined.indexOf(style.text, at + style.text.length);
+    }
+  }
+  let offset = 0;
+  lines.forEach((line, lineIndex) => {
+    const runs: { text: string; style?: typeof styles[number] }[] = [];
+    for (let i = 0; i < line.length; i++) {
+      const style = marks[offset + i];
+      const last = runs[runs.length - 1];
+      if (last && last.style === style) last.text += line[i];
+      else runs.push({ text: line[i], style });
+    }
+    offset += line.length + 1;
+    let width = 0;
+    for (const run of runs) { setStyle(run.style); width += doc.getTextWidth(run.text); }
+    let px = x - (align === "right" ? width : align === "center" ? width / 2 : 0);
+    for (const run of runs) { setStyle(run.style); doc.text(run.text, px, y + lineIndex * lineHeight); px += doc.getTextWidth(run.text); }
+  });
+  doc.setFont(baseFont.fontName, baseFont.fontStyle); doc.setTextColor(baseColor);
+}
+
 const MANROPE_FONTS = [
   ["Manrope-Regular.ttf", "Manrope", "normal"],
   ["Manrope-Bold.ttf", "Manrope", "bold"],
@@ -235,7 +284,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const addressText = sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}\n\nShip To\n${quote.shipTo}`;
   const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
 
-  const resolveBinding = (name: string): string => {
+  const resolveBinding = (name: string, dateFormat?: QuoteLayoutElement["dateFormat"]): string => {
     const key = name.trim().toLowerCase();
     const values: Record<string, string> = {
       "quote number": quote.number,
@@ -254,9 +303,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "bill to": sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}`,
       "ship to": sameAddress ? "" : `Ship To\n${quote.shipTo}`,
       "customer address": addressText,
-      "quote date": new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(quote.createdAt)),
+      "quote date": formatDocumentDate(quote.createdAt, dateFormat),
       "delivery date": formattedToday,
-      "valid until": quote.validUntil,
+      "valid until": formatDocumentDate(quote.validUntil, dateFormat),
       "currency": targetCurrency,
       "exchange rate": fields.showFxRate ? `1 USD = ${quote.fxRate.toLocaleString("en-US")} ${quote.currency}` : "",
       "usd to iqd rate": fields.showFxRate ? `1 USD = ${quote.usdToIqdRate.toLocaleString("en-US")} IQD` : "",
@@ -317,12 +366,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const mergedWidth = pairedShipTo ? pairedShipTo.x + pairedShipTo.width - element.x : element.width;
     const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(mergedWidth), h = hOf(heightFor(element));
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
-    const text = element.kind === "field" ? resolveBinding(element.binding) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
+    const text = element.kind === "field" ? resolveBinding(element.binding, element.dateFormat) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
     if (!text) return;
     setTextStyle(element);
     const align = element.align;
     const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
-    doc.text(lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), { align, maxWidth: Math.max(1, w - 2) });
+    drawStyledLines(doc, lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), element, align);
   };
 
   const drawImageOrShape = (element: QuoteLayoutElement) => {
@@ -397,11 +446,35 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
+  const measureRows = (element: QuoteLayoutElement, rows: string[][], baseHeight: number, widths: number[]) => {
+    if (element.tableAutoRowHeight !== true) return rows.map(() => baseHeight);
+    const font = doc.getFont(), size = doc.getFontSize();
+    doc.setFont(fontName(element.fontFamily), element.bold ? "bold" : "normal");
+    doc.setFontSize(Math.max(5.2, element.fontSize));
+    const lineHeight = doc.getFontSize() * doc.getLineHeightFactor() / doc.internal.scaleFactor;
+    const heights = rows.map(cells => Math.max(baseHeight, ...cells.map((cell, i) =>
+      doc.splitTextToSize(cell, Math.max(1, (widths[i] ?? 1) - 2)).length * lineHeight + 2)));
+    doc.setFont(font.fontName, font.fontStyle); doc.setFontSize(size);
+    return heights;
+  };
+  const totalRowHeights = (element: QuoteLayoutElement) => {
+    const rows = visibleTotalRows(element);
+    if (!rows.length) return [];
+    const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
+    const weights = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [70, 30];
+    const sum = weights.reduce((a, b) => a + Math.max(1, b), 0);
+    const widths = weights.map(weight => wOf(element.width) * Math.max(1, weight) / sum);
+    const cells = rows.map(row => bindings.map(binding => binding === "value" ? totalValue(row) :
+      element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
+    return measureRows(element, cells, hOf(element.height) / rows.length, widths);
+  };
+  const totalHeightPercent = (element: QuoteLayoutElement) => totalRowHeights(element).reduce((a, b) => a + b, 0) * 100 / pageHeight;
+
   const totalsTables = layout.filter(element => element.zone === "body" && element.kind === "table" &&
     element.tableType === "totals" && isVisible(element) && visibleTotalRows(element).length > 0);
   const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(yFor));
   const totalsBottom = footerTop - 1;
-  const totalsHeight = totalsTables.reduce((height, element) => height + element.height, 0);
+  const totalsHeight = totalsTables.reduce((height, element) => height + totalHeightPercent(element), 0);
   const totalsTop = totalsBottom - totalsHeight;
   let lastItemsPage = 1;
   let lastRowBottom: number | undefined;
@@ -435,7 +508,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     doc.setTextColor(textColor);
     let headerX = x;
     headerLines.forEach((lines, col) => {
-      doc.text(lines, headerX + 1, y + (auto ? baseline : baseHeight * 0.68));
+      drawStyledLines(doc, lines, headerX + 1, y + (auto ? baseline : baseHeight * 0.68), element);
       headerX += widths[col];
     });
     drawTableCellLines(element, x, y, width, headerHeight, widths);
@@ -460,7 +533,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
           doc.setDrawColor("#0f4ba3");
           doc.line(textX, textY + 0.35, textX + linkWidth, textY + 0.35);
         } else if (lines.length) {
-          doc.text(lines, textX, textY);
+          drawStyledLines(doc, lines, textX, textY, element);
         }
         cellX += widths[columnIndex];
       });
@@ -508,9 +581,10 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const originalWidths = element.columnWidths?.length === bindings.length ? element.columnWidths : bindings.length === 1 ? [100] : [70, 30];
     const widthSum = originalWidths.reduce((sum, value) => sum + Math.max(1, value), 0);
     const widths = originalWidths.map(value => width * Math.max(1, value) / widthSum);
-    const rowHeight = height / rows.length;
+    const rowHeights = totalRowHeights(element);
+    let rowY = y;
     rows.forEach((row, index) => {
-      const rowY = y + rowHeight * index;
+      const rowHeight = rowHeights[index];
       const grandTotal = row === "grandTotal";
       doc.setFillColor(grandTotal ? element.tableHeaderBackground ?? brandColor : element.tableTotalsBackground ?? "#ffffff");
       doc.rect(x, rowY, width, rowHeight, "F");
@@ -526,12 +600,13 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
         const text = binding === "value" ? amount : label;
         const align = binding === "value" ? "right" : "left";
         const textX = align === "right" ? cellX + widths[colIndex] - 1 : cellX + 1;
-        doc.text(doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), textX, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), { align, maxWidth: Math.max(1, widths[colIndex] - 2) });
+        drawStyledLines(doc, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), textX, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), element, align);
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
+      rowY += rowHeight;
     });
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, height); }
+    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(element.tableBorderColor ?? "#c9cacc"); doc.rect(x, y, width, rowY - y); }
   };
 
   const quoteInfoLabels = {
@@ -573,11 +648,11 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       doc.setFontSize(Math.max(5.2, element.fontSize));
       doc.setTextColor(element.tableTotalsTextColor ?? element.color);
       const label = element.quoteInfoLabels?.[row]?.trim() || quoteInfoLabels[row];
-      const value = resolveBinding(quoteInfoBindings[row]);
+      const value = resolveBinding(quoteInfoBindings[row], element.dateFormat);
       let cellX = x;
       bindings.forEach((binding, colIndex) => {
         const text = binding === "value" ? value : label;
-        doc.text(doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX + 1, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), { maxWidth: Math.max(1, widths[colIndex] - 2) });
+        drawStyledLines(doc, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX + 1, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), element);
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
@@ -628,13 +703,13 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
         doc.splitTextToSize(binding === "label" ? (row.label || String(index + 1)) : textContent, Math.max(2, widths[colIndex] - 2.4)),
       );
       const maxLineCount = Math.max(1, ...cellLines.map(lines => lines.length));
-      const rowHeight = Math.max(5.4, maxLineCount * lineHeightMm + 2.2);
+      const rowHeight = element.tableAutoRowHeight === false ? Math.max(1, hOf(element.height) / Math.max(1, rows.length + 1)) : Math.max(5.4, maxLineCount * lineHeightMm + 2.2);
       doc.setFillColor(index % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
       doc.rect(x, cursorY, width, rowHeight, "F");
       doc.setTextColor(element.color);
       let cellX = x;
       cellLines.forEach((lines, colIndex) => {
-        doc.text(lines, cellX + 1.2, cursorY + lineHeightMm + 0.6, { maxWidth: Math.max(2, widths[colIndex] - 2.4) });
+        drawStyledLines(doc, element.tableAutoRowHeight === false ? lines.slice(0, Math.max(1, Math.floor((rowHeight - 1) / lineHeightMm))) : lines, cellX + 1.2, cursorY + Math.min(rowHeight - 1, lineHeightMm + 0.6), element);
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, cursorY, width, rowHeight, widths);
@@ -702,7 +777,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   let totalsY = lastRowBottom === undefined ? totalsTop : lastRowBottom * 100 / pageHeight + 1;
   for (const element of totalsTables) {
     drawTotalsTable({ ...element, y: totalsY });
-    totalsY += element.height;
+    totalsY += totalHeightPercent(element);
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
@@ -749,7 +824,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   const shipToText = [quote.shipTo || quote.billTo, quote.contactPhone ? `Phone: ${quote.contactPhone}` : ""].filter(Boolean).join("\n");
   const contactText = [quote.contact, quote.contactEmail, quote.contactPhone].filter(Boolean).join(" · ");
 
-  const resolveBinding = (name: string): string => {
+  const resolveBinding = (name: string, dateFormat?: QuoteLayoutElement["dateFormat"]): string => {
     const key = name.trim().toLowerCase();
     const values: Record<string, string> = {
       "quote number": quote.number,
@@ -765,9 +840,9 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       "bill to": shipToText,
       "ship to": shipToText,
       "customer address": shipToText,
-      "quote date": new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(quote.createdAt)),
+      "quote date": formatDocumentDate(quote.createdAt, dateFormat),
       "delivery date": formattedToday,
-      "valid until": quote.validUntil,
+      "valid until": formatDocumentDate(quote.validUntil, dateFormat),
       "prepared by": supplier.contactName,
       "supplier name": supplier.supplierName,
       "supplier contact name": supplier.contactName,
@@ -794,7 +869,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   const drawTextElement = (element: QuoteLayoutElement) => {
     const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
-    const text = element.kind === "field" ? resolveBinding(element.binding) : element.text;
+    const text = element.kind === "field" ? resolveBinding(element.binding, element.dateFormat) : element.text;
     if (!text) return;
     const family = fontName(element.fontFamily);
     const style = family === "times" || family === "courier" || family === "helvetica" || family === "Manrope Attached" ? (element.bold ? "bold" : "normal") : (family === "Manrope" && element.bold ? "bold" : "normal");
@@ -803,7 +878,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     doc.setTextColor(element.color);
     const align = element.align;
     const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
-    doc.text(lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), { align, maxWidth: Math.max(1, w - 2) });
+    drawStyledLines(doc, lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), element, align);
   };
 
   const drawImageOrShape = (element: QuoteLayoutElement) => {
@@ -882,7 +957,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       columns.forEach((col, colIndex) => {
         const align = col.binding === "quantityToShip" ? "right" : "left";
         const textX = align === "right" ? rx + widths[colIndex] - 1.5 : rx + 1.5;
-        doc.text(cellLines[colIndex], textX, cursorY + lineHeightMm + 0.6, { align, maxWidth: Math.max(2, widths[colIndex] - 3) });
+        drawStyledLines(doc, cellLines[colIndex], textX, cursorY + lineHeightMm + 0.6, element, align);
         rx += widths[colIndex];
       });
       doc.setDrawColor(element.tableBorderColor ?? "#c9cacc");
