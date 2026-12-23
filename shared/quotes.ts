@@ -696,5 +696,5 @@ export function quoteTableBorderColor(element: QuoteLayoutElement) {
   return !color || color.toLowerCase() === "#c9cacc" ? "#8993a2" : color;
 }
 export function quoteTableBorderWidth(element: QuoteLayoutElement) {
-  return Math.max(0.1, Math.min(2, element.tableBorderWidth ?? 0.45));
+  return Math.max(0.1, Math.min(2, element.tableBorderWidth ?? 0.25));
 }

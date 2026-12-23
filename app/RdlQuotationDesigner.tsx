@@ -649,7 +649,7 @@ export default function RdlQuotationDesigner({
             </>}
             <div className="mt-2 grid grid-cols-2 gap-2">
               <label className="text-[10px] text-muted">Border color<input disabled={disabled} type="color" value={quoteTableBorderColor(selected)} onChange={event => update(selected.id, { tableBorderColor: event.target.value })} className="mt-1 h-7 w-full"/></label>
-              <label className="text-[10px] text-muted">Border width (mm)<input disabled={disabled} type="number" min="0.1" max="2" step="0.05" value={quoteTableBorderWidth(selected)} onChange={event => update(selected.id, { tableBorderWidth: Math.max(0.1, Math.min(2, Number(event.target.value) || 0.45)) })} className="mt-1 h-7 w-full rounded border border-line px-1"/></label>
+              <label className="text-[10px] text-muted">Border width (mm)<input disabled={disabled} type="number" min="0.1" max="2" step="0.05" value={quoteTableBorderWidth(selected)} onChange={event => update(selected.id, { tableBorderWidth: Math.max(0.1, Math.min(2, Number(event.target.value) || 0.25)) })} className="mt-1 h-7 w-full rounded border border-line px-1"/></label>
             </div>
             <div className="mt-2 grid grid-cols-2 gap-1 border-t border-line pt-2">{([{ key: "tableShowOuterBorder", label: "Outer border" }, { key: "tableShowRowBorders", label: "Row borders" }, { key: "tableShowColumnBorders", label: "Column borders" }] as const).map(({ key, label }) => <label key={key} className="flex items-center gap-1 text-[7px] text-muted"><input disabled={disabled} type="checkbox" checked={selected[key] ?? true} onChange={event => update(selected.id, { [key]: event.target.checked })}/>{label}</label>)}</div>
           </fieldset>}
