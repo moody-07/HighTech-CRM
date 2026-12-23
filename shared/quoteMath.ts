@@ -67,6 +67,7 @@ export function quotePdfVisibility(quote: Pick<Quotation, "items" | "fxRate" | "
 }
 
 export function quoteCurrencyConversionFactor(source: CurrencyCode, target: "USD" | "IQD", fxRate: number, usdToIqdRate: number): number {
+  if (source === target) return 1;
   if (target === "IQD" && (!Number.isFinite(usdToIqdRate) || usdToIqdRate <= 0)) throw new Error("A valid USD-to-IQD exchange rate is required.");
   if (source === "USD") return target === "USD" ? 1 : usdToIqdRate;
   if (!Number.isFinite(fxRate) || fxRate <= 0) throw new Error("A valid quote exchange rate is required for currency conversion.");
