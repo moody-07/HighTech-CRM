@@ -385,7 +385,7 @@ export interface WorkspaceState {
     defaultDesign: "Slate" | "Paper" | "Bold";
     exportFields: ExportFieldOptions;
   };
-  members: Array<{ id: string; name: string; email: string; role: "Admin" | "Editor" | "Viewer"; status: "Active" | "Invited" }>;
+  members: Array<{ id: string; name: string; fullName?: string; phoneNumber?: string; email: string; role: "Admin" | "Editor" | "Viewer"; status: "Active" | "Invited" }>;
   opportunities: Opportunity[];
   products: Product[];
   quotations: Quotation[];
@@ -525,10 +525,10 @@ export const HIGH_TECH_GROUP_DELIVERY_LAYOUT: QuoteLayoutElement[] = [
 ];
 
 export const HIGH_TECH_DEFAULT_MEMBERS: WorkspaceState["members"] = [
-  { id: "m-zhilan", name: "Zhilan Mohammed", email: "z.mohammed@hightech.iq", role: "Admin", status: "Active" },
-  { id: "m-saad", name: "S. Saad", email: "s.saad@hightech.iq", role: "Editor", status: "Active" },
-  { id: "m-nigah", name: "Nigah", email: "nigah@hightech.iq", role: "Editor", status: "Active" },
-  { id: "m-sales", name: "High Tech Sales", email: "sales@hightech.iq", role: "Editor", status: "Active" },
+  { id: "m-zhilan", name: "Zhilan Mohammed", fullName: "Zhilan Mohammed", phoneNumber: "", email: "z.mohammed@hightech.iq", role: "Admin", status: "Active" },
+  { id: "m-saad", name: "S. Saad", fullName: "S. Saad", phoneNumber: "", email: "s.saad@hightech.iq", role: "Editor", status: "Active" },
+  { id: "m-nigah", name: "Nigah", fullName: "Nigah", phoneNumber: "", email: "nigah@hightech.iq", role: "Editor", status: "Active" },
+  { id: "m-sales", name: "High Tech Sales", fullName: "High Tech Sales", phoneNumber: "", email: "sales@hightech.iq", role: "Editor", status: "Active" },
 ];
 
 export const DEFAULT_WORKSPACE_STATE: WorkspaceState = {
@@ -680,7 +680,7 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
         mapping: { ...defaults.settings.exportFields.mapping, ...exportFields.mapping },
       },
     },
-    members: state.members ?? defaults.members,
+    members: (state.members ?? defaults.members).map(member => ({ ...member, fullName: member.fullName?.trim() || member.name, phoneNumber: member.phoneNumber ?? "" })),
     opportunities: state.opportunities ?? defaults.opportunities,
     products: state.products ?? defaults.products,
     quotations,

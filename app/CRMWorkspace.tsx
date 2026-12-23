@@ -443,6 +443,10 @@ export default function CRMWorkspace() {
 
   const sectionLabel = NAV.find(item => item.id === section)?.label ?? (section === "settings" ? "Workspace settings" : section === "integrations" ? "Integrations" : "Overview");
   const navigate = (next: Section) => { setSelectedQuoteId(null); setSelectedOpportunityId(null); router.push(next === "overview" ? "/" : `/${next}`); };
+  const currentUserFullName = () => {
+    const member = state.members.find(item => item.email.toLowerCase() === (user?.email || "").toLowerCase());
+    return member?.fullName?.trim() || user?.name?.trim() || user?.email || "Workspace owner";
+  };
 
   const saveOpportunity = (event: FormEvent) => {
     event.preventDefault();
@@ -458,7 +462,7 @@ export default function CRMWorkspace() {
       stage: "New",
       amount: Math.max(0, Number(opportunityDraft.amount) || 0),
       currency: opportunityDraft.currency,
-      owner: user?.name || user?.email || "Workspace owner",
+      owner: currentUserFullName(),
       source: "manual",
       updatedAt: new Date().toISOString(),
     };
@@ -491,12 +495,12 @@ export default function CRMWorkspace() {
       fxRate: Math.max(0.000001, Number(quoteDraft.fxRate) || 1),
       taxPercent: Math.max(0, Number(quoteDraft.taxPercent) || 0),
       validUntil: quoteDraft.validUntil,
-      owner: user?.name || user?.email || "Workspace owner",
+      owner: currentUserFullName(),
       design: state.settings.defaultDesign,
       showAuthorization: false,
       showSignature: false,
       items: [],
-      timeline: [{ id: newId(), kind: "note", title: "Quotation created", body: opportunity ? `Created from opportunity “${opportunity.title}”.` : "New quotation draft.", author: user?.name || user?.email || "Workspace owner", occurredAt: new Date().toISOString() }],
+      timeline: [{ id: newId(), kind: "note", title: "Quotation created", body: opportunity ? `Created from opportunity “${opportunity.title}”.` : "New quotation draft.", author: currentUserFullName(), occurredAt: new Date().toISOString() }],
       createdAt: new Date().toISOString(),
       usdToIqdRate: Math.max(0.000001, Number(quoteDraft.usdToIqdRate) || DEFAULT_USD_TO_IQD_RATE),
     };
@@ -1727,7 +1731,7 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
     const email = memberDraft.trim().toLowerCase();
     if (!email || state.members.some(member => member.email.toLowerCase() === email)) return;
     const name = email.split("@")[0];
-    updateState(current => ({ ...current, members: [...current.members, { id: newId(), name, email, role: "Editor", status: "Active" }] }));
+    updateState(current => ({ ...current, members: [...current.members, { id: newId(), name, fullName: "", phoneNumber: "", email, role: "Editor", status: "Active" }] }));
     setMemberDraft("");
     void provisionMemberPassword(email, name, "Editor");
   };
@@ -1889,11 +1893,15 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
           {state.members.map(member => (
             <div key={member.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#eef2f8] text-[#183561]"><UserRound size={14}/></div>
-              <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-[#183561]">{member.name || member.email}</p><p className="mt-0.5 truncate text-[9px] text-muted">{member.email || "Team member"}</p></div>
+              <div className="min-w-0 flex-1"><p className="text-[10px] font-semibold text-[#183561]">{member.fullName?.trim() || member.name || member.email}</p><p className="mt-0.5 truncate text-[9px] text-muted">{member.email || "Team member"}</p></div>
+              <div className="grid w-full gap-2 sm:w-auto sm:grid-cols-2">
+                <input disabled={!isAdmin} aria-label={`Full name for ${member.email}`} className="h-7 w-full rounded-md border border-line bg-white px-2 text-[9px] sm:w-36" placeholder="Full name" value={member.fullName ?? member.name} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, fullName: e.target.value } : item) }))}/>
+                <input disabled={!isAdmin} type="tel" aria-label={`Phone number for ${member.email}`} className="h-7 w-full rounded-md border border-line bg-white px-2 text-[9px] sm:w-36" placeholder="Phone number" value={member.phoneNumber ?? ""} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, phoneNumber: e.target.value } : item) }))}/>
+              </div>
               {isAdmin ? <select className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.role} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, role: e.target.value as typeof item.role } : item) }))}><option>Admin</option><option>Editor</option><option>Viewer</option></select> : <StatusPill>{member.role}</StatusPill>}
               <select disabled={!isAdmin} className="h-7 rounded-md border border-line bg-white px-2 text-[9px]" value={member.status} onChange={e => updateState(current => ({ ...current, members: current.members.map(item => item.id === member.id ? { ...item, status: e.target.value as typeof item.status } : item) }))}><option>Active</option><option>Invited</option></select>
               {isAdmin && (
-                <button type="button" disabled={provisionBusyEmail === member.email} onClick={() => void provisionMemberPassword(member.email, member.name, member.role)} className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-[9px] font-medium text-[#183561] hover:bg-[#eef2f8] disabled:opacity-40">
+                <button type="button" disabled={provisionBusyEmail === member.email} onClick={() => void provisionMemberPassword(member.email, member.fullName?.trim() || member.name, member.role)} className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-[9px] font-medium text-[#183561] hover:bg-[#eef2f8] disabled:opacity-40">
                   <KeyRound size={11}/>{provisionBusyEmail === member.email ? "Working…" : "Reset password"}
                 </button>
               )}
