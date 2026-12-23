@@ -487,6 +487,16 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
   };
 
+  // Row separators already draw the table's bottom edge. Draw only the other
+  // three outer edges so the final row separator is not doubled in weight.
+  const drawTableOuterEdges = (element: QuoteLayoutElement, x: number, y: number, width: number, height: number) => {
+    doc.setDrawColor(quoteTableBorderColor(element));
+    doc.setLineWidth(quoteTableBorderWidth(element));
+    doc.line(x, y, x + width, y);
+    doc.line(x, y, x, y + height);
+    doc.line(x + width, y, x + width, y + height);
+  };
+
   const measureRows = (element: QuoteLayoutElement, rows: string[][], baseHeight: number, widths: number[]) => {
     if (element.tableAutoRowHeight !== true) return rows.map(() => baseHeight);
     const font = doc.getFont(), size = doc.getFontSize();
@@ -609,7 +619,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       nextIndex++;
       nextLine = 0;
     }
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, auto || totalsTables.length > 0 ? yPos - y : height); }
+    if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, auto || totalsTables.length > 0 ? yPos - y : height);
     return { nextIndex, nextLine };
   };
 
@@ -646,7 +656,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
       rowY += rowHeight;
     });
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, rowY - y); }
+    if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, rowY - y);
   };
 
   const quoteInfoLabels = {
@@ -756,10 +766,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       drawTableCellLines(element, x, cursorY, width, rowHeight, widths);
       cursorY += rowHeight;
     });
-    if (element.tableShowOuterBorder !== false) {
-      doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
-      doc.rect(x, y, width, cursorY - y);
-    }
+    if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, cursorY - y);
   };
 
   doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : (settings.quoteDocumentHeading || "Quotation")}`, subject: quote.number });
@@ -938,6 +945,14 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch { /* Ignore unsupported image data. */ }
   };
 
+  const drawDeliveryOuterEdges = (element: QuoteLayoutElement, x: number, y: number, width: number, height: number) => {
+    doc.setDrawColor(quoteTableBorderColor(element));
+    doc.setLineWidth(quoteTableBorderWidth(element));
+    doc.line(x, y, x + width, y);
+    doc.line(x, y, x, y + height);
+    doc.line(x + width, y, x + width, y + height);
+  };
+
   const drawDeliveryTable = (element: QuoteLayoutElement, startIndex: number, maxRows: number) => {
     const originalColumns = element.columns ?? ["Description", "Qty to be shipped"];
     const allowedBindings = new Set(["description", "quantityToShip"]);
@@ -1013,10 +1028,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       cursorY += rowHeight;
       nextIndex += 1;
     }
-    if (element.tableShowOuterBorder !== false) {
-      doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
-      doc.rect(x, y, width, Math.max(headerHeight, cursorY - y));
-    }
+    if (element.tableShowOuterBorder !== false) drawDeliveryOuterEdges(element, x, y, width, Math.max(headerHeight, cursorY - y));
     return { nextIndex, bottom: cursorY };
   };
 
