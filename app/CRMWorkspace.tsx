@@ -607,13 +607,14 @@ export default function CRMWorkspace() {
       ...(fields.showSku ? [{ key: "sku", label: fields.mapping.sku }] : []),
       ...(fields.showDescription ? [{ key: "description", label: fields.mapping.description }] : []),
       ...(fields.showQuantity ? [{ key: "quantity", label: fields.mapping.quantity }] : []),
+      ...(fields.showQuantity ? [{ key: "unit", label: "Unit" }] : []),
       ...(fields.showUnitCost ? [{ key: "unitCost", label: fields.mapping.unitCost }] : []),
       ...(fields.showMarkup ? [{ key: "markup", label: fields.mapping.markup }] : []),
       ...(fields.showDiscount ? [{ key: "discount", label: fields.mapping.discount }] : []),
       ...((fields.showShippingCost || totals.shippingTotal > 0) ? [{ key: "shipping", label: fields.mapping.shippingCost }] : []),
       ...(fields.showTax ? [{ key: "taxPercent", label: fields.mapping.taxPercent }, { key: "taxAmount", label: fields.mapping.taxAmount }] : []),
-      ...(fields.showWarranty ? [{ key: "warranty", label: fields.mapping.warranty }] : []),
-      ...(fields.showAvailability ? [{ key: "availability", label: fields.mapping.availability }] : []),
+      { key: "warranty", label: fields.mapping.warranty },
+      { key: "availability", label: fields.mapping.availability },
       ...(fields.showSupplier ? [{ key: "supplier", label: fields.mapping.supplier }] : []),
       ...(fields.showQuantityToShip ? [{ key: "toShip", label: fields.mapping.quantityToShip }] : []),
       ...(fields.showQuantityShipped ? [{ key: "shipped", label: fields.mapping.quantityShipped }] : []),
@@ -625,6 +626,7 @@ export default function CRMWorkspace() {
       if (column.key === "sku") return item.sku;
       if (column.key === "description") return item.description;
       if (column.key === "quantity") return item.quantity;
+      if (column.key === "unit") return item.unit || "Each";
       if (column.key === "unitCost") return item.unitCost * quote.fxRate;
       if (column.key === "markup") return item.markupPercent;
       if (column.key === "discount") return item.lineDiscountPercent ?? 0;
@@ -661,10 +663,10 @@ export default function CRMWorkspace() {
 
   const exportItemsExcel = async (quote: Quotation) => {
     const XLSX = await import("xlsx");
-    const headers = ["Item ID", "Source", "SKU", "Description", "Quantity", "Cost", "Profit Margin %", "Manual Sale Unit Price", "Line Tax %", "Supplier Information", "Qty To Be Shipped", "Qty Shipped"];
+    const headers = ["Item ID", "Source", "SKU", "Description", "Quantity", "Unit", "Cost", "Profit Margin %", "Manual Sale Unit Price", "Line Tax %", "Availability", "Warranty", "Supplier Information", "Qty To Be Shipped", "Qty Shipped"];
     const rows: Array<Array<string | number>> = quote.items.map(item => [
-      item.id, item.source, item.sku, item.description, item.quantity, item.unitCost, item.markupPercent,
-      item.salePrice ?? "", item.lineTaxPercent ?? "",
+      item.id, item.source, item.sku, item.description, item.quantity, item.unit || "Each", item.unitCost, item.markupPercent,
+      item.salePrice ?? "", item.lineTaxPercent ?? "", item.availability ?? "", item.warranty ?? "",
       [item.providerName ?? "", item.providerPhone ? `Phone: ${item.providerPhone}` : ""].filter(Boolean).join("\n"),
       item.quantityToShip ?? 0, item.quantityShipped ?? 0,
     ]);
@@ -674,6 +676,9 @@ export default function CRMWorkspace() {
       ["Quotation item spreadsheet schema"],
       ["Edit rows on the Items sheet, keeping its header names. Re-import to replace this quotation's item lines."],
       ["Manual Sale Unit Price", "Leave blank to calculate from Cost and Profit Margin %. Sale price = cost / (1 - margin)."],
+      ["Unit", "Unit of measure, for example Each, Box, or Meter."],
+      ["Availability", "Availability or lead time shown with the quotation item."],
+      ["Warranty", "Warranty term shown with the quotation item."],
       ["Line Tax %", "Leave blank to use the quotation-level tax rate."],
       ["Supplier Information", "Supplier name on line one; optional phone on a line beginning Phone:."],
       ["Qty Shipped", "Read-only tracking value; imports cannot change shipped quantities."],
@@ -713,10 +718,13 @@ export default function CRMWorkspace() {
         sku: String(row.SKU ?? "").trim(),
         description,
         quantity: Math.max(0, number(row.Quantity, 1)),
+        unit: String(row.Unit ?? row.UOM ?? "Each").trim() || "Each",
         unitCost: Math.max(0, number(row.Cost)),
         markupPercent: number(row["Profit Margin %"] ?? row["Markup %"], 30),
         salePrice: salePrice === undefined ? undefined : Math.max(0, salePrice),
         lineTaxPercent: lineTaxPercent === undefined ? undefined : Math.max(0, lineTaxPercent),
+        availability: String(row.Availability ?? "").trim(),
+        warranty: String(row.Warranty ?? "").trim(),
         providerName,
         providerPhone,
         quantityToShip: Math.max(0, number(row["Qty To Be Shipped"])),

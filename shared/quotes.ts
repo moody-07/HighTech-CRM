@@ -12,6 +12,7 @@ export interface QuoteItem {
   sku: string;
   description: string;
   quantity: number;
+  unit?: string;
   unitCost: number;
   markupPercent: number;
   /** If entered directly, this overrides the computed price in the quotation currency. */
@@ -415,8 +416,8 @@ export const DEFAULT_EXPORT_FIELDS: ExportFieldOptions = {
   showLineTotal: true,
   showShippingCost: true,
   showTax: true,
-  showWarranty: false,
-  showAvailability: false,
+  showWarranty: true,
+  showAvailability: true,
   showSupplier: false,
   showQuantityToShip: false,
   showQuantityShipped: false,

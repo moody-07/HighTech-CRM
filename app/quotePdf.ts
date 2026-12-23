@@ -251,6 +251,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const bindingFor = (element: QuoteLayoutElement, index: number, label: string) => element.columnBindings?.[index] ?? inferColumnBinding(label);
 
   const itemColumnVisible = (key: string) => {
+    if (key === "unit" || key === "availability" || key === "warranty") return true;
     if (key === "number" || key === "partNo") return fields.showSku;
     if (key === "description") return fields.showDescription;
     if (key === "quantity") return fields.showQuantity;
@@ -431,7 +432,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (binding === "partNo") return item.sku || "—";
     if (binding === "description") return item.description || "—";
     if (binding === "quantity") return String(item.quantity);
-    if (binding === "unit") return "pcs";
+    if (binding === "unit") return item.unit?.trim() || "Each";
     if (binding === "unitPrice") return NUMBER(quoteUnitPrice(item, quote.fxRate) * conversionFactor, targetCurrency);
     if (binding === "amount") return NUMBER(quoteLineTotal(item, quote.fxRate) * conversionFactor, targetCurrency);
     if (binding === "warranty") return item.warranty || "—";
