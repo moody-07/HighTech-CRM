@@ -18,7 +18,8 @@ export function quoteUnitPrice(item: QuoteItem, fxRate: number): number {
   if (typeof item.salePrice === "number" && Number.isFinite(item.salePrice)) {
     return Math.max(0, item.salePrice);
   }
-  return quoteUnitCost(item, fxRate) * (1 + Math.max(-100, item.markupPercent) / 100);
+  const margin = Math.min(99.999999, Math.max(-100, item.markupPercent)) / 100;
+  return quoteUnitCost(item, fxRate) / (1 - margin);
 }
 
 export function quoteLineTotal(item: QuoteItem, fxRate: number): number {

@@ -105,6 +105,9 @@ const MONEY = (value: number, currency: CurrencyCode) => {
     return `${currency} ${Number(value || 0).toLocaleString()}`;
   }
 };
+const NUMBER = (value: number, currency: CurrencyCode) => new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: currency === "IQD" ? 0 : 2,
+}).format(Number.isFinite(value) ? value : 0);
 
 const isHttpUrl = (value: string) => {
   try {
@@ -304,8 +307,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       ? element.height * footerScale
       : element.height;
 
-  const sameAddress = areQuotationAddressesSame(quote.billTo, quote.shipTo);
-  const addressText = sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}\n\nShip To\n${quote.shipTo}`;
+  const billTo = quote.billTo?.trim() ?? "";
+  const shipTo = quote.shipTo?.trim() ?? "";
+  const sameAddress = Boolean(billTo && shipTo && areQuotationAddressesSame(billTo, shipTo));
+  const addressText = sameAddress
+    ? `Customer\n${billTo}`
+    : [billTo ? `Bill To\n${billTo}` : "", shipTo ? `Ship To\n${shipTo}` : ""].filter(Boolean).join("\n\n");
   const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
 
   const resolveBinding = (name: string, dateFormat?: QuoteLayoutElement["dateFormat"]): string => {
@@ -324,8 +331,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "contact email": quote.contactEmail,
       "contact phone": quote.contactPhone ?? "",
       "payment terms": quote.paymentTerms?.trim() ?? "",
-      "bill to": sameAddress ? `Customer\n${quote.billTo}` : `Bill To\n${quote.billTo}`,
-      "ship to": sameAddress ? "" : `Ship To\n${quote.shipTo}`,
+      "bill to": sameAddress ? `Customer\n${billTo}` : billTo ? `Bill To\n${billTo}` : "",
+      "ship to": sameAddress ? "" : shipTo ? `Ship To\n${shipTo}` : "",
       "customer address": addressText,
       "quote date": formatDocumentDate(quote.createdAt, dateFormat),
       "delivery date": formattedToday,
@@ -425,17 +432,17 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (binding === "description") return item.description || "—";
     if (binding === "quantity") return String(item.quantity);
     if (binding === "unit") return "pcs";
-    if (binding === "unitPrice") return MONEY(quoteUnitPrice(item, quote.fxRate) * conversionFactor, targetCurrency);
-    if (binding === "amount") return MONEY(quoteLineTotal(item, quote.fxRate) * conversionFactor, targetCurrency);
+    if (binding === "unitPrice") return NUMBER(quoteUnitPrice(item, quote.fxRate) * conversionFactor, targetCurrency);
+    if (binding === "amount") return NUMBER(quoteLineTotal(item, quote.fxRate) * conversionFactor, targetCurrency);
     if (binding === "warranty") return item.warranty || "—";
     if (binding === "availability") return item.availability || "—";
     if (binding === "supplier") return [item.providerName, item.providerPhone].filter(Boolean).join(" · ") || "—";
     if (binding === "datasheet") return isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl! : "—";
     if (binding === "discount") return (item.lineDiscountPercent ?? 0) > 0 ? `${item.lineDiscountPercent}%` : "—";
     if (binding === "tax") { const rate = item.lineTaxPercent ?? quote.taxPercent; return rate > 0 ? `${rate}%` : "—"; }
-    if (binding === "unitCost") return MONEY(item.unitCost * quote.fxRate * conversionFactor, targetCurrency);
+    if (binding === "unitCost") return NUMBER(item.unitCost * quote.fxRate * conversionFactor, targetCurrency);
     if (binding === "markup") return `${item.markupPercent}%`;
-    if (binding === "shippingCost") return MONEY(quoteShippingTotal(item) * conversionFactor, targetCurrency);
+    if (binding === "shippingCost") return NUMBER(quoteShippingTotal(item) * conversionFactor, targetCurrency);
     if (binding === "quantityToShip") return String(quantityToBeDelivered(item));
     if (binding === "quantityShipped") return String(item.quantityShipped ?? 0);
     if (binding === "quantityInvoiced") return String(item.quantityInvoiced ?? 0);
@@ -498,7 +505,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const sum = weights.reduce((a, b) => a + Math.max(1, b), 0);
     const widths = weights.map(weight => wOf(element.width) * Math.max(1, weight) / sum);
     const cells = rows.map(row => bindings.map(binding => binding === "value" ? totalValue(row) :
-      element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
+      element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Profit amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
     return measureRows(element, cells, hOf(element.height) / rows.length, widths);
   };
   const totalHeightPercent = (element: QuoteLayoutElement) => totalRowHeights(element).reduce((a, b) => a + b, 0) * 100 / pageHeight;
@@ -533,8 +540,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const headerFont = fontName(element.fontFamily);
     doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
     doc.setFontSize(fontSize);
-    const headerLines = columns.map((column, col) => wrap(column.binding === "unitPrice" || column.binding === "amount"
-      ? `${column.label.trim().toUpperCase()} (${targetCurrency})` : column.label, col));
+    const headerLines = columns.map((column, col) => wrap(column.label, col));
     const headerHeight = auto ? Math.max(baseHeight, 2 + lineHeight * Math.max(...headerLines.map(lines => lines.length))) : baseHeight;
     doc.setFillColor(color === "transparent" ? brandColor : color);
     doc.rect(x, y, width, headerHeight, "F");
@@ -626,7 +632,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       doc.setFont(family, (family === "Manrope" || family === "Manrope Attached" || family === "helvetica" || family === "times" || family === "courier") && isBold ? "bold" : "normal");
       doc.setFontSize(Math.max(5.2, element.fontSize));
       doc.setTextColor(grandTotal ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color);
-      const label = element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Markup amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row]);
+      const label = element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Profit amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row]);
       const amount = totalValue(row);
       let cellX = x;
       bindings.forEach((binding, colIndex) => {
@@ -690,7 +696,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
     });
-    if (element.tableShowOuterBorder !== false) { doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element)); doc.rect(x, y, width, height); }
+    // Row rules already frame the quote details; a second outer rectangle doubles
+    // the bottom rule and makes the last row look unusually heavy.
   };
 
   const drawTermsTable = (element: QuoteLayoutElement) => {

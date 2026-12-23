@@ -402,10 +402,6 @@ export default function RdlQuotationDesigner({
       ? element.height * footerHeight / 10
       : element.height;
   const previewImage = (element: DesignerElement) => element.imageDataUrl || element.imageUrl;
-  const previewColumnLabel = (element: DesignerElement, column: string, index: number) => {
-    const binding = element.columnBindings?.[index];
-    return binding === "unitPrice" || binding === "amount" ? `${column.trim().toUpperCase()} (QUOTE CURRENCY)` : column;
-  };
 
   const previewQuoteInfo = (element: DesignerElement) => {
     const swapped = element.columnBindings?.[0] === "value";
@@ -555,7 +551,7 @@ export default function RdlQuotationDesigner({
                       : element.tableType === "terms" ? previewTermsTable(element)
                         : <div className="h-full w-full overflow-hidden">
                           <div className="grid h-[22%]" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? element.background, color: element.tableHeaderColor ?? "#ffffff", fontFamily: element.fontFamily, fontWeight: element.bold ? 700 : 600, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
-                            {columns.map((column, index) => <span key={`${column}-${index}`} className="truncate px-1 py-0.5 text-[7px]" title={previewColumnLabel(element, column, index)} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : "1px solid #ffffff55" }}>{previewColumnLabel(element, column, index)}</span>)}
+                            {columns.map((column, index) => <span key={`${column}-${index}`} className="truncate px-1 py-0.5 text-[7px]" title={column} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : "1px solid #ffffff55" }}>{column}</span>)}
                           </div>
                           <div className="h-[78%] overflow-hidden" style={{ background: element.tableRowBackground ?? "#ffffff", color: element.color, fontFamily: element.fontFamily }}>
                             <div className={element.tableAutoRowHeight !== false ? "grid items-start py-1" : "grid h-1/2 items-center"} style={{ gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
@@ -598,6 +594,7 @@ export default function RdlQuotationDesigner({
               <legend className="mb-1 text-[8px] font-medium text-muted">Document details table</legend>
               {renderColumnOrderControls(selected)}
               {QUOTE_INFO_OPTIONS.map(({ key, label }) => <div key={key} className="flex items-center gap-1"><input disabled={disabled} type="checkbox" checked={selected.quoteInfoRows?.includes(key) ?? false} onChange={event => { const quoteInfoRows = event.target.checked ? [...(selected.quoteInfoRows ?? []), key] : (selected.quoteInfoRows ?? []).filter(row => row !== key); update(selected.id, { quoteInfoRows }); }}/><input disabled={disabled || !(selected.quoteInfoRows?.includes(key) ?? false)} aria-label={`${label} detail row label`} value={selected.quoteInfoLabels?.[key] ?? label} onChange={event => update(selected.id, { quoteInfoLabels: { ...selected.quoteInfoLabels, [key]: event.target.value } })} className="h-6 min-w-0 flex-1 rounded border border-line px-1 text-[8px]"/></div>)}
+              <div className="mt-2 space-y-1"><p className="text-[8px] text-muted">Column widths · relative %</p>{(selected.columns ?? []).map((column, index) => <label key={`${selected.id}-column-${index}`} className="flex items-center justify-between gap-2 text-[7px] text-muted">{column}<input disabled={disabled} aria-label={`${column} column relative width`} type="number" min="1" max="100" step="1" value={Math.round(selected.columnWidths?.[index] ?? 50)} onChange={event => { const currentWidths = selected.columnWidths ?? []; const widths = currentWidths.length === (selected.columns ?? []).length ? [...currentWidths] : (selected.columns ?? []).map(() => 100 / Math.max(selected.columns?.length ?? 1, 1)); widths[index] = Math.max(1, Math.min(100, Number(event.target.value) || 1)); update(selected.id, { columnWidths: widths }); }} className="h-6 w-14 rounded border border-line px-1 text-[8px]"/></label>)}</div>
               <div className="mt-2 grid grid-cols-2 gap-2">{(["tableTotalsBackground", "tableTotalsTextColor", "tableBorderColor"] as const).map((key, index) => <label key={key} className="flex items-center justify-between gap-1 text-[7px] text-muted">{["Row fill", "Row text", "Grid/border"][index]}<input disabled={disabled} type="color" value={selected[key] ?? ["#f2f2f2", "#0f4ba3", "#c9cacc"][index]} onChange={event => update(selected.id, { [key]: event.target.value })} className="h-6 w-7"/></label>)}</div>
             </> : selected.tableType === "terms" ? <>
               <legend className="mb-1 text-[8px] font-medium text-muted">Terms & Conditions table</legend>

@@ -432,7 +432,7 @@ export const DEFAULT_EXPORT_FIELDS: ExportFieldOptions = {
     description: "Description",
     quantity: "Qty",
     unitCost: "Cost",
-    markup: "Markup %",
+    markup: "Profit Margin %",
     discount: "Discount %",
     shippingCost: "Shipping cost",
     taxPercent: "Tax %",
