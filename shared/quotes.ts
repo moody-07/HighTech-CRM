@@ -495,7 +495,7 @@ export const HIGH_TECH_GROUP_QUOTE_LAYOUT: QuoteLayoutElement[] = [
   templateField("htg-authorized-placeholder", "Authorized Person", 9.5, 76, 38, 5, { fontSize: 8.5, color: "#183561", pageNumber: 2 }),
   templateText("htg-signature-label", "SIGNATURE", 53, 72, 38, 2.5, { fontSize: 8, color: "#183561", bold: true, pageNumber: 2 }),
   templateField("htg-signature-placeholder", "Signature", 53, 76, 38, 5, { fontSize: 8.5, color: "#183561", pageNumber: 2 }),
-  { ...templateText("htg-footer-rule", "", 9.5, 95.3, 82, 0, { zone: "footer", color: "#c9cacc" }), kind: "shape", shapeType: "line" },
+  { ...templateText("htg-footer-rule", "", 9.5, 92.5, 82, 0, { zone: "footer", color: "#c9cacc" }), kind: "shape", shapeType: "line" },
   templateText("htg-confidential", "Confidential", 9.5, 96.2, 30, 1.9, { zone: "footer", fontSize: 7, color: "#6b6e73" }),
   templateField("htg-page-number", "Page Number", 78, 96.2, 13.5, 1.9, { zone: "footer", fontSize: 7, color: "#183561", align: "right" }),
   templateField("htg-company-contact", "Supplier Contact Information", 9.5, 98, 82, 1.4, { zone: "footer", fontSize: 6.5, color: "#85898e" }),
@@ -519,7 +519,7 @@ export const HIGH_TECH_GROUP_DELIVERY_LAYOUT: QuoteLayoutElement[] = [
   templateField("delivery-address", "Ship To", 52, 34.2, 40, 8, { fontSize: 8.5, color: "#30343b" }),
   templateField("delivery-customer-contact", "Contact", 52, 42.4, 40, 2.5, { fontSize: 8.5, color: "#30343b" }),
   { id: "delivery-items", kind: "table", tableType: "items", zone: "body", x: 9.5, y: 48, width: 82, height: 38, text: "Delivery items", binding: "", fontFamily: "Manrope", fontSize: 8.5, color: "#30343b", background: "#f2f2f2", bold: false, align: "left", columns: ["Description", "Qty to be shipped"], columnWidths: [78, 22], columnBindings: ["description", "quantityToShip"], tableHeaderBackground: "#183561", tableHeaderColor: "#ffffff", tableRowBackground: "#ffffff", tableAlternateRowColor: "#f2f2f2", tableBorderColor: "#c9cacc", tableShowOuterBorder: true, tableShowRowBorders: true, tableShowColumnBorders: true },
-  { ...templateText("delivery-footer-rule", "", 9.5, 95.3, 82, 0, { zone: "footer", color: "#c9cacc" }), kind: "shape", shapeType: "line" },
+  { ...templateText("delivery-footer-rule", "", 9.5, 92.5, 82, 0, { zone: "footer", color: "#c9cacc" }), kind: "shape", shapeType: "line" },
   templateField("delivery-footer-contact", "Supplier Contact Information", 9.5, 96.2, 70, 2, { zone: "footer", fontSize: 7, color: "#6b6e73" }),
   templateField("delivery-footer-page", "Page Number", 78, 96.2, 13.5, 2, { zone: "footer", fontSize: 7, color: "#183561", align: "right" }),
 ];
@@ -627,6 +627,7 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
         if (next.conditional === "technical") delete next.conditional;
         return next;
       }
+      if (element.id === "htg-footer-rule") return { ...element, y: 92.5 };
       if (element.id === "htg-company-contact" && element.kind === "text") {
         return { ...element, kind: "field" as const, binding: "Supplier Contact Information", text: "Supplier Contact Information" };
       }
@@ -653,7 +654,7 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
     }
     quoteLayout.push({ id: "htg-quote-info", kind: "table", tableType: "quoteInfo", zone: "body", x: 53.5, y: 25.7, width: 37, height: 12, text: "Quotation details", binding: "", fontFamily: "Manrope", fontSize: 7.5, color: "#0f4ba3", background: "#ffffff", bold: false, align: "left", columns: ["Field", "Value"], columnWidths: [42, 58], columnBindings: ["label", "value"], quoteInfoRows: ["quoteNumber", "quoteDate", "validUntil", "preparedBy"], tableTotalsBackground: "#f2f2f2", tableTotalsTextColor: "#0f4ba3", tableBorderColor: "#c9cacc" });
   }
-  const deliveryLayout = (settings.deliveryLayout?.length ? settings.deliveryLayout : defaults.settings.deliveryLayout).map(normalizeTableElement);
+  const deliveryLayout = (settings.deliveryLayout?.length ? settings.deliveryLayout : defaults.settings.deliveryLayout).map(element => element.id === "delivery-footer-rule" ? { ...element, y: 92.5 } : normalizeTableElement(element));
   const quotations = (state.quotations ?? defaults.quotations).map(quote => ({
     ...quote,
     showAuthorization: Boolean(quote.showAuthorization),
