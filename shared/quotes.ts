@@ -151,6 +151,7 @@ export interface Quotation {
   usdToIqdRate: number;
   taxPercent: number;
   validUntil: string;
+  creator?: string;
   owner: string;
   design: "Slate" | "Paper" | "Bold";
   items: QuoteItem[];
@@ -657,6 +658,7 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
   const deliveryLayout = (settings.deliveryLayout?.length ? settings.deliveryLayout : defaults.settings.deliveryLayout).map(element => element.id === "delivery-footer-rule" ? { ...element, y: 92.5 } : normalizeTableElement(element));
   const quotations = (state.quotations ?? defaults.quotations).map(quote => ({
     ...quote,
+    creator: quote.creator?.trim() || quote.owner,
     showAuthorization: Boolean(quote.showAuthorization),
     showSignature: Boolean(quote.showSignature),
     usdToIqdRate: Number.isFinite(quote.usdToIqdRate) && quote.usdToIqdRate > 0

@@ -495,6 +495,7 @@ export default function CRMWorkspace() {
       fxRate: Math.max(0.000001, Number(quoteDraft.fxRate) || 1),
       taxPercent: Math.max(0, Number(quoteDraft.taxPercent) || 0),
       validUntil: quoteDraft.validUntil,
+      creator: currentUserFullName(),
       owner: currentUserFullName(),
       design: state.settings.defaultDesign,
       showAuthorization: false,
@@ -1466,7 +1467,11 @@ function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onUploadRef
           <div className="mt-4 space-y-3">
             <div className="flex items-start justify-between gap-3"><span className="text-[9px] text-muted">Customer</span><a href="/contacts" className="max-w-[170px] text-right text-[9px] font-medium text-[#0f4ba3] underline">{quote.customer || "—"}</a></div>
             <div className="flex items-start justify-between gap-3"><span className="text-[9px] text-muted">Contact</span><a href="/contacts" className="max-w-[170px] text-right text-[9px] font-medium text-[#0f4ba3] underline">{quote.contact || "—"}</a></div>
-            <SummaryLine label="Owner" value={quote.owner}/>
+            <SummaryLine label="Creator" value={quote.creator || quote.owner}/>
+            <Field label="Owner"><select disabled={!canWrite} className={selectClass} value={quote.owner} onChange={e => onUpdate(current => ({ ...current, owner: e.target.value }))}>
+              {!state.members.some(member => (member.fullName?.trim() || member.name) === quote.owner) && <option value={quote.owner}>{quote.owner}</option>}
+              {state.members.map(member => <option key={member.id} value={member.fullName?.trim() || member.name}>{member.fullName?.trim() || member.name}</option>)}
+            </select></Field>
             <SummaryLine label="Valid until" value={shortDate(quote.validUntil)}/>
             <div className="border-t border-line pt-3"><SummaryLine label="Currency" value={quote.currency}/><SummaryLine label="1 USD =" value={`${quote.fxRate.toLocaleString()} ${quote.currency}`}/></div>
           </div>
