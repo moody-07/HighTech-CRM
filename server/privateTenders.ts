@@ -80,8 +80,11 @@ export async function scan(state: WorkspaceState):Promise<Report[]> {
   if (!pending.length) return reports;
   let stage="browser modules";
   try {
-  const {default:chromium}=await import("@sparticuz/chromium");
-  const {chromium:engine}=await import("playwright-core");
+  const runtime=process.getBuiltinModule("node:module")!.createRequire(process.cwd()+"/.tender-runtime/entry.cjs");
+  stage="Chromium module";
+  const {default:chromium}=runtime("@sparticuz/chromium") as typeof import("@sparticuz/chromium");
+  stage="Playwright module";
+  const {chromium:engine}=runtime("playwright-core") as typeof import("playwright-core");
   stage="browser files";
   const executablePath=await chromium.executablePath();
   stage="browser startup";

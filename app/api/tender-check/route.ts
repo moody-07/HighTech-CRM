@@ -32,7 +32,8 @@ async function run(){
     if(!current.persistent || !current.revision) return reply(503,'Workspace storage unavailable');
     const stamp=Date.now();
     const last=Number(current.state.settings.tenderCheckStarted||0);
-    if(stamp-last<15*60000) return reply(429);
+    const setupFailed=current.state.tenderPortals?.some(p=>p.id.startsWith("daily-") && p.checkResult?.startsWith("Check failed during ") && Date.parse(p.lastAttempt??"")>=last);
+    if(stamp-last<15*60000 && !setupFailed) return reply(429);
     const locked={...current.state,settings:{...current.state.settings,tenderCheckStarted:stamp}};
     if(!await saveState(locked,current.revision)) return reply(409);
     const reports=await scan(locked);
