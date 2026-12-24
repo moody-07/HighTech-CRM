@@ -35,6 +35,10 @@ const stateInput = z.object({
   opportunities: z.array(z.record(z.string(), z.unknown())).max(5000),
   products: z.array(z.record(z.string(), z.unknown())).max(5000),
   quotations: z.array(z.record(z.string(), z.unknown())).max(5000),
+  manualContacts: z.array(z.object({
+    id: z.string().min(1), company: z.string().trim().min(1), name: z.string().trim().min(1),
+    email: z.string(), phone: z.string(), position: z.string(),
+  })).max(10000).optional(),
   customers: z.array(z.record(z.string(), z.unknown())).max(10000).optional(),
   vendors: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),
   tenderPortals: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),
@@ -366,6 +370,7 @@ export function registerQuoteApi(app: Express) {
     const defaults = cloneDefaultWorkspaceState();
     const nextState: WorkspaceState = {
       ...state,
+      manualContacts: state.manualContacts ?? current.state.manualContacts,
       customers: (state.customers as unknown as CustomerRecord[] | undefined) ?? current.state.customers ?? defaults.customers,
       vendors: (state.vendors as unknown as WorkspaceState["vendors"] | undefined) ?? current.state.vendors ?? defaults.vendors,
     } as unknown as WorkspaceState;
