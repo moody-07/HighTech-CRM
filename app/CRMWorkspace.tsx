@@ -1,5 +1,6 @@
 "use client";
 
+import { deliveryDesign, deliveryTemplate, deliveryTitle } from "./deliveryStyle";
 import { quotationLayout, cleanAddress, brandLayout } from "./quotationStyle";
 import RdlQuotationDesigner from "./RdlQuotationDesigner";
 import AdvancedPriceSearch from "./AdvancedPriceSearch";
@@ -10,7 +11,7 @@ import {
   cloneDefaultWorkspaceState,
   DEFAULT_USD_TO_IQD_RATE,
   findClientReferenceConflict,
-  HIGH_TECH_GROUP_DELIVERY_LAYOUT,
+
   HIGH_TECH_GROUP_QUOTE_LAYOUT,
   nextAvailableQuotationNumber,
   normalizeClientReference,
@@ -59,8 +60,6 @@ const NAV: Array<{ id: Section; label: string; icon: typeof LayoutDashboard }> =
   { id: "contacts", label: "Contacts", icon: Users },
 ];
 const CURRENCIES: CurrencyCode[] = ["USD", "IQD", "EUR", "GBP"];
-const PRICING_BINDINGS = new Set(["unitPrice", "amount", "unitCost", "markup", "discount", "tax", "shippingCost"]);
-const PRICING_FIELDS = new Set(["Subtotal", "Discount Total", "Tax Total", "Grand Total", "Currency", "Exchange Rate", "USD to IQD Rate", "Payment Terms"]);
 
 const inputClass = "h-9 w-full rounded-lg border border-line bg-white px-3 text-[13px] text-ink outline-none transition focus:border-[#0f4ba3] focus:ring-2 focus:ring-[#4a86e8]/20";
 const selectClass = `${inputClass} pr-8`;
@@ -102,50 +101,6 @@ function classNames(...values: Array<string | false | null | undefined>) {
 }
 function defaultDateDaysAhead(days: number) {
   return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-}
-function deriveDeliveryLayoutFromQuotation(quoteLayout: QuoteLayoutElement[]): QuoteLayoutElement[] {
-  const cloned = JSON.parse(JSON.stringify(quoteLayout)) as QuoteLayoutElement[];
-  return cloned.flatMap(element => {
-    if (element.technicalOnly || element.conditional === "technical") return [];
-    if (element.kind === "table" && element.tableType === "totals") return [];
-    if (element.kind === "field" && PRICING_FIELDS.has(element.binding)) return [];
-    if (element.kind === "text" && /payment|total|price|currency|bank/i.test(element.text)) return [];
-    if (element.kind === "table" && element.tableType === "items") {
-      const columns = element.columns ?? [];
-      const bindings = element.columnBindings ?? [];
-      const widths = element.columnWidths ?? [];
-      const kept: Array<{ col: string; binding: string; width: number }> = [];
-      columns.forEach((col, idx) => {
-        const binding = bindings[idx] ?? "description";
-        if (PRICING_BINDINGS.has(binding)) return;
-        const mappedBinding = binding === "quantity" ? "quantityToShip" : binding;
-        const mappedLabel = binding === "quantity" ? "QTY TO SHIP" : col;
-        kept.push({ col: mappedLabel, binding: mappedBinding, width: widths[idx] ?? 20 });
-      });
-      if (!kept.some(item => item.binding === "description")) {
-        kept.unshift({ col: "DESCRIPTION", binding: "description", width: 72 });
-      }
-      if (!kept.some(item => item.binding === "quantityToShip")) {
-        kept.push({ col: "QTY TO SHIP", binding: "quantityToShip", width: 22 });
-      }
-      return [{
-        ...element,
-        id: `del-${element.id}`,
-        text: "Delivery items",
-        columns: kept.map(item => item.col),
-        columnBindings: kept.map(item => item.binding),
-        columnWidths: kept.map(item => item.width),
-      }];
-    }
-    if (element.kind === "table" && element.tableType === "quoteInfo") {
-      return [{
-        ...element,
-        id: `del-${element.id}`,
-        quoteInfoRows: (element.quoteInfoRows ?? ["quoteNumber", "quoteDate", "preparedBy"]).filter(row => row !== "currency" && row !== "exchangeRate" && row !== "validUntil"),
-      }];
-    }
-    return [{ ...element, id: `del-${element.id}` }];
-  });
 }
 
 function Modal({ title, description, children, onClose, wide = false }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
@@ -1822,12 +1777,13 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
       { ...current.settings, brandedQuoteLayout: structuredClone(brandLayout), brandedHeaderHeight:15.85, brandedFooterHeight:5, quotePdfOrientation:"portrait" },
   }));
 
+  const delivery = deliveryDesign(state.settings);
   const applyHighTechDeliveryTemplate = () => updateState(current => ({
     ...current,
     settings: {
       ...current.settings,
-      deliveryLayout: JSON.parse(JSON.stringify(HIGH_TECH_GROUP_DELIVERY_LAYOUT)) as QuoteLayoutElement[],
-      deliveryDocumentHeading: "DELIVERY / TRANSPORT REQUEST",
+      brandedDeliveryLayout: deliveryTemplate(), brandedDeliveryHeader: 15.85, brandedDeliveryFooter: 5,
+      deliveryDocumentHeading: "DELIVERY NOTE",
     },
   }));
 
@@ -1835,9 +1791,9 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
     ...current,
     settings: {
       ...current.settings,
-      deliveryLayout: deriveDeliveryLayoutFromQuotation(current.settings.quoteLayout),
-      deliveryHeaderHeight: current.settings.quoteHeaderHeight,
-      deliveryFooterHeight: current.settings.quoteFooterHeight,
+      brandedDeliveryLayout: deliveryTemplate(current.settings.brandedQuoteLayout),
+      brandedDeliveryHeader: current.settings.brandedHeaderHeight ?? 15.85,
+      brandedDeliveryFooter: 5,
     },
   }));
 
@@ -1994,13 +1950,14 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
         <div className="space-y-4">
           <RdlQuotationDesigner
             mode="delivery"
-            elements={state.settings.deliveryLayout}
+            deliveryHeading={deliveryTitle(state.settings)}
+            elements={delivery.layout}
             orientation={state.settings.deliveryPdfOrientation}
-            headerHeight={state.settings.deliveryHeaderHeight}
-            footerHeight={state.settings.deliveryFooterHeight}
-            onBandHeightsChangeAction={(deliveryHeaderHeight, deliveryFooterHeight) => updateState(current => ({ ...current, settings: { ...current.settings, deliveryHeaderHeight, deliveryFooterHeight } }))}
+            headerHeight={delivery.header}
+            footerHeight={delivery.footer}
+            onBandHeightsChangeAction={(brandedDeliveryHeader, brandedDeliveryFooter) => updateState(current => ({ ...current, settings: { ...current.settings, brandedDeliveryHeader, brandedDeliveryFooter } }))}
             disabled={!isAdmin}
-            onChangeAction={deliveryLayout => updateState(current => ({ ...current, settings: { ...current.settings, deliveryLayout } }))}
+            onChangeAction={brandedDeliveryLayout => updateState(current => ({ ...current, settings: { ...current.settings, brandedDeliveryLayout } }))}
             onApplyHighTechTemplateAction={applyHighTechDeliveryTemplate}
             onCopyFromQuotationAction={copyQuoteLayoutToDelivery}
           />
@@ -2010,7 +1967,7 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
               <p className="mt-1 text-[10px] text-muted">Customize the heading and page orientation for generated delivery / transport request PDFs. Pricing columns and totals are automatically excluded.</p>
             </div>
             <div className="grid max-w-2xl gap-3 sm:grid-cols-2">
-              <Field label="Delivery PDF heading"><input disabled={!isAdmin} className={inputClass} value={state.settings.deliveryDocumentHeading} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, deliveryDocumentHeading: e.target.value } }))}/></Field>
+              <Field label="Delivery PDF heading"><input disabled={!isAdmin} className={inputClass} value={state.settings.deliveryDocumentHeading === "DELIVERY / TRANSPORT REQUEST" ? "DELIVERY NOTE" : state.settings.deliveryDocumentHeading} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, deliveryDocumentHeading: e.target.value } }))}/></Field>
               <Field label="Delivery PDF page orientation">
                 <select disabled={!isAdmin} className={selectClass} value={state.settings.deliveryPdfOrientation} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, deliveryPdfOrientation: e.target.value as WorkspaceState["settings"]["deliveryPdfOrientation"] } }))}>
                   <option value="portrait">Portrait</option>

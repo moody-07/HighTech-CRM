@@ -1,8 +1,9 @@
+import { deliveryColumns, deliveryDesign, deliveryTitle, deliveryValues } from "./deliveryStyle";
 import { quotationLayout, cleanAddress, flowRecipient } from "./quotationStyle";
 import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
 import {
   areQuotationAddressesSame,
-  HIGH_TECH_GROUP_DELIVERY_LAYOUT,
+
   quantityToBeDelivered,
   quoteTableBorderColor,
   quoteTableBorderWidth,
@@ -946,14 +947,16 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
 
 export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<void> {
   const requestedItems = quote.items
-    .map(item => ({ item, quantity: quantityToBeDelivered(item) }))
+    .map((item,index) => ({ item, line:index+1, quantity: quantityToBeDelivered(item) }))
     .filter(row => row.quantity > 0);
   if (requestedItems.length === 0) {
     throw new Error("Enter a quantity to be shipped on at least one line first.");
   }
 
   const { jsPDF } = await import("jspdf");
-  const layout = settings.deliveryLayout?.length ? settings.deliveryLayout : HIGH_TECH_GROUP_DELIVERY_LAYOUT;
+  const design = deliveryDesign(settings);
+  let layout = design.layout;
+  const title = deliveryTitle(settings);
   const orientation = settings.deliveryPdfOrientation === "auto" ? "portrait" : settings.deliveryPdfOrientation;
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -962,8 +965,8 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   const imageCache = await loadAssetsIntoPdf(doc, layout, settings.quoteLogoDataUrl);
   const supplier = resolveSupplierInfo(settings, quote);
 
-  const headerHeight = settings.deliveryHeaderHeight || 15;
-  const footerHeight = settings.deliveryFooterHeight || 10;
+  const headerHeight = design.header;
+  const footerHeight = design.footer;
   const headerScale = headerHeight / 15;
   const footerScale = footerHeight / 10;
   const xOf = (value: number) => pageWidth * value / 100;
@@ -982,8 +985,8 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       : element.height;
 
   const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
-  const shipToText = [quote.shipTo || quote.billTo, quote.contactPhone ? `Phone: ${quote.contactPhone}` : ""].filter(Boolean).join("\n");
-  const contactText = [quote.contact, quote.contactEmail, quote.contactPhone].filter(Boolean).join(" · ");
+  const shipToText = cleanAddress(quote.shipTo,quote.customer) || cleanAddress(quote.billTo,quote.customer);
+
 
   const resolveBinding = (name: string, dateFormat?: QuoteLayoutElement["dateFormat"]): string => {
     const key = name.trim().toLowerCase();
@@ -995,10 +998,14 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       "client reference": quote.clientReference ?? "",
       "rfq": quote.clientReference ?? "",
       "quickbooks quotation no.": quote.quickbooksQuoteNumber ?? "",
-      "contact": contactText || quote.contact,
+      "contact": quote.contact?.trim() ? "Attn. " + quote.contact.trim() : "",
+      "project / rfq": quote.clientReference?.trim() || "",
+      "supplier address": settings.supplierAddress?.trim() || "",
+      "sales representative": [supplier.contactName, supplier.contactEmail, supplier.contactPhone].filter(Boolean).join(" / "),
+      "contact details": [quote.contactEmail, quote.contactPhone].filter(Boolean).join(" / "),
       "contact email": quote.contactEmail,
       "contact phone": quote.contactPhone ?? "",
-      "bill to": shipToText,
+      "bill to": cleanAddress(quote.billTo,quote.customer),
       "ship to": shipToText,
       "customer address": shipToText,
       "quote date": formatDocumentDate(quote.createdAt, dateFormat),
@@ -1011,22 +1018,28 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       "supplier contact email": supplier.contactEmail,
       "supplier contact information": supplier.contactSummary,
       "page number": `Page ${doc.getCurrentPageInfo().pageNumber} of ${doc.getNumberOfPages()}`,
-      "document heading": settings.deliveryDocumentHeading?.trim() || "DELIVERY / TRANSPORT REQUEST",
+      "document heading": title,
       "authorized person": `${settings.quoteAuthorizedPersonLabel || "Authorized person"}: ____________________`,
       "signature": `${settings.quoteSignatureLabel || "Signature"}: ____________________`,
     };
-    return values[key] ?? name;
+    return values[key] ?? "";
   };
 
   const isVisible = (element: QuoteLayoutElement) => {
     if (isAuthorizationElement(element)) return Boolean(quote.showAuthorization);
     if (isSignatureElement(element)) return Boolean(quote.showSignature);
-    if (element.kind === "table" && element.tableType === "totals") return false;
+    if (element.kind === "table" && element.tableType !== "items") return false;
     if (element.conditional === "commercial" || element.conditional === "discount" || element.conditional === "tax") return false;
     if (element.kind !== "table" && (TECHNICAL_RESTRICTED.test(element.binding) || TECHNICAL_RESTRICTED.test(element.text))) return false;
     return true;
   };
 
+  layout = flowRecipient(layout, e => resolveBinding(e.binding,e.dateFormat), e => {
+    doc.setFont(fontName(e.fontFamily),"normal");
+    doc.setFontSize(Math.max(5,Math.min(36,e.fontSize)));
+    const lines = doc.splitTextToSize(resolveBinding(e.binding,e.dateFormat), Math.max(1,wOf(e.width)-2));
+    return (lines.length*doc.getFontSize()*doc.getLineHeightFactor()/doc.internal.scaleFactor+1.5)*100/pageHeight;
+  });
   const drawTextElement = (element: QuoteLayoutElement) => {
     const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
@@ -1038,7 +1051,11 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     doc.setFontSize(Math.max(5, Math.min(36, element.fontSize)));
     doc.setTextColor(element.color);
     const align = element.align;
-    const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    let lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    while (lines.length*doc.getFontSize()*doc.getLineHeightFactor()/doc.internal.scaleFactor>h && doc.getFontSize()>6) {
+      doc.setFontSize(doc.getFontSize()-0.5);
+      lines=doc.splitTextToSize(text,Math.max(1,w-2));
+    }
     drawCell(doc, element, lines, x, y, w, h, Math.min(h, element.fontSize * 0.4), align);
   };
 
@@ -1052,7 +1069,19 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     const key = element.imageDataUrl || element.imageUrl || (element.text.toLowerCase().includes("logo") ? settings.quoteLogoDataUrl : "");
     const data = key ? imageCache.get(key) : undefined;
     if (!data) return;
-    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch { /* Ignore unsupported image data. */ }
+    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); }
+    catch(error) { if(element.id==="v14-banner") throw error; return; }
+    if(element.id==="v14-banner") {
+      // Keep the bilingual logo and hotline from the brand artwork. Typeset the delivery title in its title area.
+      doc.setFillColor("#193660");
+      doc.rect(x+w*.22,y+h*.57,w*.46,h*.27,"F");
+      doc.setFont("Manrope","bold");
+      doc.setTextColor("#ffffff");
+      doc.setFontSize(h*.21*doc.internal.scaleFactor);
+      const fit = w*.445 / Math.max(1,doc.getTextWidth(title));
+      if (fit<1) doc.setFontSize(doc.getFontSize()*fit);
+      doc.text(title,x+w*.225,y+h*.705+doc.getFontSize()*.35/doc.internal.scaleFactor);
+    }
   };
 
   const drawDeliveryOuterEdges = (element: QuoteLayoutElement, x: number, y: number, width: number, height: number) => {
@@ -1063,26 +1092,25 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     doc.line(x + width, y, x + width, y + height);
   };
 
-  const drawDeliveryTable = (element: QuoteLayoutElement, startIndex: number, maxRows: number) => {
-    const originalColumns = element.columns ?? ["Description", "Qty to be shipped"];
-    const allowedBindings = new Set(["description", "quantityToShip"]);
-    let columns = originalColumns
-      .map((label, index) => ({ label, index, binding: element.columnBindings?.[index] ?? inferColumnBinding(label) }))
-      .filter(col => allowedBindings.has(col.binding));
-    if (!columns.some(col => col.binding === "description")) {
-      columns = [{ label: "Description", index: -1, binding: "description" }, ...columns];
-    }
-    if (!columns.some(col => col.binding === "quantityToShip")) {
-      columns = [...columns, { label: "Qty to be shipped", index: -1, binding: "quantityToShip" }];
-    }
+  const drawDeliveryTable = (element: QuoteLayoutElement, startIndex: number, startLine=0) => {
+    const spec = deliveryColumns();
+    const keys = ["partNo","description","quantityToShip"] as const;
+    const bindings = element.columnBindings ?? [];
+    const columns = keys.map((binding,i) => {
+      const index = bindings.indexOf(binding);
+      const label = element.columns?.[index]?.trim();
+      return {binding, index, label: label && !TECHNICAL_RESTRICTED.test(label) ? label : spec.columns[i], weight: spec.columnWidths[i]};
+    }).sort((a,b)=>a.index-b.index);
 
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
-    const originalWidths = element.columnWidths?.length === originalColumns.length ? element.columnWidths : originalColumns.map(() => 100 / originalColumns.length);
-    const rawWidths = columns.map(col => col.index >= 0 ? Math.max(1, originalWidths[col.index] ?? 1) : col.binding === "description" ? 78 : 22);
+    const rawWidths = columns.map(col => Math.max(1,element.columnWidths?.[col.index] ?? col.weight));
+
     const widthSum = rawWidths.reduce((sum, value) => sum + value, 0);
     const widths = rawWidths.map(value => width * value / widthSum);
 
-    const headerHeight = 7;
+    doc.setFont(fontName(element.fontFamily),"bold");
+    doc.setFontSize(Math.max(5.5, element.fontSize));
+    const headerHeight = Math.max(13.2, 2+Math.max(...columns.map((col,i)=>doc.splitTextToSize(col.label, Math.max(1,widths[i]-3)).length))*doc.getFontSize()*doc.getLineHeightFactor()/doc.internal.scaleFactor);
     const headerBg = element.tableHeaderBackground ?? brandColor;
     doc.setFillColor(headerBg === "transparent" ? brandColor : headerBg);
     doc.rect(x, y, width, headerHeight, "F");
@@ -1092,7 +1120,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     doc.setTextColor(element.tableHeaderColor ?? "#ffffff");
     let cellX = x;
     columns.forEach((col, colIndex) => {
-      const align = col.binding === "quantityToShip" ? "right" : "left";
+      const align = col.binding === "description" ? "left" : "center";
 
       drawCell(doc, element, doc.splitTextToSize(col.label, Math.max(1, widths[colIndex] - 3)), cellX, y, widths[colIndex], headerHeight, headerHeight * 0.68, align, 1.5);
       cellX += widths[colIndex];
@@ -1104,29 +1132,37 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       widths.slice(0, -1).forEach(colW => { lineX += colW; doc.line(lineX, y, lineX, y + headerHeight); });
     }
 
-    let nextIndex = startIndex;
+    let nextIndex = startIndex, nextLine = startLine;
     let cursorY = y + headerHeight;
     const limitY = y + height;
     const lineHeightMm = Math.max(3.6, element.fontSize * 0.5);
     doc.setFont(fontName(element.fontFamily), "normal");
     doc.setFontSize(Math.max(5.5, element.fontSize));
 
-    while (nextIndex < requestedItems.length && nextIndex - startIndex < maxRows) {
-      const { item, quantity } = requestedItems[nextIndex];
-      const cellLines = columns.map((col, colIndex) => {
-        const value = col.binding === "quantityToShip" ? String(quantity) : `${item.description || "—"}${item.sku ? ` · ${item.sku}` : ""}`;
-        return doc.splitTextToSize(value, Math.max(2, widths[colIndex] - 3));
-      });
-      const rowHeight = Math.max(6.2, Math.max(1, ...cellLines.map(lines => lines.length)) * lineHeightMm + 2.4);
-      if (cursorY + rowHeight > limitY + 0.2 && nextIndex > startIndex) break;
-      doc.setFillColor(nextIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
+    while (nextIndex < requestedItems.length) {
+      const { item, line, quantity } = requestedItems[nextIndex];
+      const values = deliveryValues(item,line,quantity);
+      const cellLines: string[][] = columns.map((col,i)=> doc.splitTextToSize(values[col.binding],Math.max(1,widths[i]-3)));
+      const remaining = Math.max(1,...cellLines.map(lines=>lines.length))-nextLine;
+      const room = limitY-cursorY;
+      const capacity = Math.floor((room-2.4)/lineHeightMm);
+      if (room < 10.9 || capacity<1 || (remaining>capacity && nextIndex>startIndex)) break;
+      const count = Math.min(remaining,capacity);
+      const rowHeight = Math.max(10.9,count*lineHeightMm+2.4);
+      doc.setFillColor(element.tableRowBackground ?? "#ffffff");
+
       doc.rect(x, cursorY, width, rowHeight, "F");
       doc.setTextColor(element.color);
       let rx = x;
       columns.forEach((col, colIndex) => {
-        const align = col.binding === "quantityToShip" ? "right" : "left";
+        if(col.binding!=="description"){
+          doc.setFillColor(element.tableAlternateRowColor ?? "#f2f2f2");
+          doc.rect(rx,cursorY,widths[colIndex],rowHeight,"F");
+        }
+        const align = col.binding === "description" ? "left" : "center";
 
-        drawCell(doc, element, cellLines[colIndex], rx, cursorY, widths[colIndex], rowHeight, lineHeightMm + 0.6, align, 1.5);
+        const lines = cellLines[colIndex].slice(nextLine,nextLine+count);
+        if (lines.length) drawCell(doc, element, lines, rx, cursorY, widths[colIndex], rowHeight, lineHeightMm + 0.6, align, 1.5);
         rx += widths[colIndex];
       });
       doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
@@ -1136,10 +1172,12 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
         widths.slice(0, -1).forEach(colW => { lineX += colW; doc.line(lineX, cursorY, lineX, cursorY + rowHeight); });
       }
       cursorY += rowHeight;
-      nextIndex += 1;
+      if (count<remaining) { nextLine+=count; break; }
+      nextLine=0;
+      nextIndex++;
     }
     if (element.tableShowOuterBorder !== false) drawDeliveryOuterEdges(element, x, y, width, Math.max(headerHeight, cursorY - y));
-    return { nextIndex, bottom: cursorY };
+    return { nextIndex, nextLine, bottom: cursorY };
   };
 
   const headerFooter = layout.filter(element => element.zone !== "body" && element.kind !== "table" && isVisible(element));
@@ -1150,14 +1188,15 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     });
   };
 
-  doc.setProperties({ title: `${quote.number} ${settings.deliveryDocumentHeading || "Delivery Request"}`, subject: quote.number });
+  doc.setProperties({ title: quote.number+" "+title, subject:quote.number });
   const body = layout.filter(element => element.zone === "body" && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
-  let nextItemIndex = 0;
+  let nextItemIndex = 0, nextLine = 0;
   let deliveryBottom = pageHeight * 0.2;
   for (const element of body) {
-    if (element.kind === "table" && element.tableType !== "totals") {
-      const result = drawDeliveryTable(element, 0, Math.max(1, Math.floor(hOf(element.height) / 5)));
+    if (element.kind === "table" && element.tableType === "items") {
+      const result = drawDeliveryTable({...element,height:Math.min(element.height,100-footerHeight-element.y-1)},0);
+      nextLine = result.nextLine;
       nextItemIndex = result.nextIndex;
       deliveryBottom = result.bottom;
       if (nextItemIndex < requestedItems.length) overflowTable = element;
@@ -1165,11 +1204,13 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     else drawTextElement(element);
   }
   if (overflowTable) {
-    const chunkSize = Math.max(1, Math.floor((pageHeight - 46 - 22) / 7));
+    const top = headerHeight+2;
     while (nextItemIndex < requestedItems.length) {
       doc.addPage();
-      const tablePage = { ...overflowTable, x: 9.5, y: 16, width: 82, height: 75 };
-      const result = drawDeliveryTable(tablePage, nextItemIndex, chunkSize);
+      const tablePage = { ...overflowTable, y:top, height:100-footerHeight-top-1 };
+      const result = drawDeliveryTable(tablePage,nextItemIndex,nextLine);
+      if(result.nextIndex===nextItemIndex && result.nextLine===nextLine) throw new Error("Increase the delivery table area to fit the items.");
+      nextLine=result.nextLine;
       nextItemIndex = result.nextIndex;
       deliveryBottom = result.bottom;
     }
@@ -1177,7 +1218,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   const deliveryBlocks: { label: string; text: string }[] = [];
   if (quote.showShipmentStatus !== false && quote.shipmentStatus?.trim()) deliveryBlocks.push({ label: "Shipment status", text: quote.shipmentStatus });
   if (quote.showDeliveryNote && quote.deliveryNote?.trim()) deliveryBlocks.push({ label: "Delivery note", text: quote.deliveryNote });
-  drawDocumentNotes(doc, deliveryBlocks, deliveryBottom, settings.quoteFooterHeight);
+  drawDocumentNotes(doc, deliveryBlocks, deliveryBottom, footerHeight);
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
   doc.save(`${quote.number}-delivery-request.pdf`);
 }

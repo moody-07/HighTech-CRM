@@ -391,6 +391,9 @@ export interface WorkspaceState {
     supplierAddress?: string;
     supplierRegistration?: string;
     deliveryLayout: QuoteLayoutElement[];
+    brandedDeliveryLayout?: QuoteLayoutElement[];
+    brandedDeliveryHeader?: number;
+    brandedDeliveryFooter?: number;
     quoteNumbering: QuoteNumberingSettings;
     defaultDesign: "Slate" | "Paper" | "Bold";
     exportFields: ExportFieldOptions;
