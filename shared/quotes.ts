@@ -234,6 +234,8 @@ export type QuoteLayoutElement = {
   columns?: string[];
   columnWidths?: number[];
   columnBindings?: string[];
+  tableHorizontalAlign?: "left" | "center" | "right";
+  tableVerticalAlign?: "top" | "middle" | "bottom";
   tableHeaderBackground?: string;
   tableHeaderColor?: string;
   tableRowBackground?: string;
@@ -416,7 +418,7 @@ export const DEFAULT_EXPORT_FIELDS: ExportFieldOptions = {
   showDiscount: false,
   showUnitPrice: true,
   showLineTotal: true,
-  showShippingCost: true,
+  showShippingCost: false,
   showTax: true,
   showWarranty: true,
   showAvailability: true,
@@ -617,7 +619,16 @@ export function normalizeWorkspaceState(state: Partial<WorkspaceState>): Workspa
       const key = column.trim().toLowerCase();
       return ({ "no.": "number", "no": "number", "#": "number", "description": "description", "part no.": "partNo", "part no": "partNo", "sku": "partNo", "quantity": "quantity", "qty": "quantity", "unit": "unit", "availability": "availability", "warranty": "warranty", "unit price": "unitPrice", "amount": "amount", "line total": "amount", "discount": "discount", "tax": "tax", "supplier": "supplier", "datasheet": "datasheet", "unit cost": "unitCost", "markup": "markup", "shipping cost": "shippingCost", "qty to ship": "quantityToShip", "qty to be shipped": "quantityToShip", "qty shipped": "quantityShipped", "qty invoiced": "quantityInvoiced" } as Record<string, string>)[key] ?? "description";
     });
-    return { ...element, tableType: "items" as const, columnBindings: element.columnBindings?.length === (element.columns ?? []).length ? element.columnBindings : inferred, totalRows: undefined };
+    const bindings = element.columnBindings?.length === inferred.length ? element.columnBindings : inferred;
+    const keep = bindings.map((key, i) => key !== "shippingCost" && inferred[i] !== "shippingCost");
+    if (!keep.includes(false)) return { ...element, tableType: "items", columnBindings: bindings, totalRows: undefined };
+    const widths = element.columnWidths?.filter((_, i) => keep[i]);
+    const sum = widths?.reduce((total, width) => total + width, 0) ?? 0;
+    return { ...element, tableType: "items", totalRows: undefined,
+      columns: keep.some(Boolean) ? element.columns?.filter((_, i) => keep[i]) : ["Description"],
+      columnBindings: keep.some(Boolean) ? bindings.filter((_, i) => keep[i]) : ["description"],
+      columnWidths: sum > 0 ? widths?.map(width => width * 100 / sum) : undefined,
+    };
   };
   const quoteLayout = savedLayout
     .filter(element => !(hasHighTechTable && detachedHighTechTotals.has(element.id)) && !(legacyQuoteInfo && legacyQuoteInfoIds.has(element.id)) && !(hasLegacyTerms && isLegacyTermElement(element)))

@@ -36,7 +36,7 @@ const QUOTATION_ITEM_COLUMN_OPTIONS = [
   { key: "quantity", label: "Quantity" }, { key: "unit", label: "Unit" }, { key: "availability", label: "Availability" }, { key: "warranty", label: "Warranty" },
   { key: "unitPrice", label: "Unit price" }, { key: "amount", label: "Line amount" }, { key: "discount", label: "Discount" }, { key: "tax", label: "Tax" },
   { key: "supplier", label: "Supplier information" }, { key: "datasheet", label: "Datasheet link" }, { key: "unitCost", label: "Cost" }, { key: "markup", label: "Markup" },
-  { key: "shippingCost", label: "Shipping cost" }, { key: "quantityToShip", label: "Qty to be shipped" }, { key: "quantityShipped", label: "Qty shipped" }, { key: "quantityInvoiced", label: "Qty invoiced" },
+  { key: "quantityToShip", label: "Qty to be shipped" }, { key: "quantityShipped", label: "Qty shipped" }, { key: "quantityInvoiced", label: "Qty invoiced" },
 ];
 
 const DELIVERY_ITEM_COLUMN_OPTIONS = [
@@ -60,6 +60,12 @@ const QUOTE_INFO_OPTIONS: Array<{ key: QuoteInfoRow; label: string }> = [
 const FONTS = ["Manrope", "Manrope SemiBold", "Manrope Medium", "Manrope Light", "Manrope Attached", "Manrope Attached Medium", "Manrope Attached SemiBold", "Manrope Attached Light", "helvetica", "times", "courier"];
 
 type DesignerElement = QuoteLayoutElement;
+function tableAlignment(element: DesignerElement) {
+  return {
+    textAlign: element.tableHorizontalAlign,
+    alignItems: element.tableVerticalAlign === "top" ? "start" : element.tableVerticalAlign === "bottom" ? "end" : element.tableVerticalAlign === "middle" ? "center" : undefined,
+  };
+}
 function styledPreview(text: string, element: DesignerElement) {
   const styles = (element.textStyles ?? []).filter(style => style.text);
   if (!styles.length) return text;
@@ -411,9 +417,9 @@ export default function RdlQuotationDesigner({
         const labelText = element.quoteInfoLabels?.[row] ?? option?.label ?? row;
         const valueText = option?.label ?? row;
         const cells = element.columns?.length === 1 ? [element.columnBindings?.[0] === "value" ? valueText : labelText] : swapped ? [valueText, labelText] : [labelText, valueText];
-        return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableTotalsBackground ?? "#f2f2f2" : element.background === "transparent" ? "#ffffff" : element.background, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
-          <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{cells[0]}</span>
-          {cells.length > 1 && <span className="truncate text-right">{cells[1]}</span>}
+        return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableTotalsBackground ?? "#f2f2f2" : element.background === "transparent" ? "#ffffff" : element.background, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
+          <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ textAlign: element.tableHorizontalAlign, borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{cells[0]}</span>
+          {cells.length > 1 && <span className="truncate text-right" style={{ textAlign: element.tableHorizontalAlign }}>{cells[1]}</span>}
         </div>;
       })}
     </div>;
@@ -424,14 +430,14 @@ export default function RdlQuotationDesigner({
     const bindings = element.columnBindings ?? ["label", "text"];
     const rows = element.termsRows ?? [];
     return <div className="flex h-full w-full flex-col overflow-hidden" style={{ fontFamily: element.fontFamily }}>
-      <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
+      <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
         {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{styledPreview(col, element)}</span>)}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {rows.slice(0, 7).map((row, index) => {
           const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : row.text;
           const cells = bindings.map(binding => binding === "label" ? row.label : detail);
-          return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
+          return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
             {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${quoteTableBorderColor(element)}` : "none" }}>{styledPreview(cell, element)}</span>)}
           </div>;
         })}
@@ -541,21 +547,21 @@ export default function RdlQuotationDesigner({
                       const labelText = element.totalLabels?.[row] ?? TOTAL_ROW_OPTIONS.find(option => option.key === row)?.label ?? row;
                       const valueText = row === "grandTotal" ? "QUOTE CURRENCY 0.00" : "0.00";
                       const cells = element.columns?.length === 1 ? [element.columnBindings?.[0] === "value" ? valueText : labelText] : totalsSwapped ? [valueText, labelText] : [labelText, valueText];
-                      return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ gridTemplateColumns: tableTracks(element), background: row === "grandTotal" ? element.tableHeaderBackground ?? "#183561" : element.tableTotalsBackground ?? "#ffffff", color: row === "grandTotal" ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}`, fontWeight: row === "grandTotal" ? 700 : 400 }}>
-                        <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{cells[0]}</span>
-                        {cells.length > 1 && <span className="truncate text-right">{cells[1]}</span>}
+                      return <div key={row} className="grid min-h-0 flex-1 items-center px-1 text-[7px]" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: row === "grandTotal" ? element.tableHeaderBackground ?? "#183561" : element.tableTotalsBackground ?? "#ffffff", color: row === "grandTotal" ? element.tableHeaderColor ?? "#ffffff" : element.tableTotalsTextColor ?? element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}`, fontWeight: row === "grandTotal" ? 700 : 400 }}>
+                        <span className={cells.length === 1 && element.columnBindings?.[0] === "value" ? "truncate text-right" : "truncate"} style={{ textAlign: element.tableHorizontalAlign, borderRight: cells.length === 1 || element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{cells[0]}</span>
+                        {cells.length > 1 && <span className="truncate text-right" style={{ textAlign: element.tableHorizontalAlign }}>{cells[1]}</span>}
                       </div>;
                     })}
                   </div>
                     : element.tableType === "quoteInfo" ? previewQuoteInfo(element)
                       : element.tableType === "terms" ? previewTermsTable(element)
                         : <div className="h-full w-full overflow-hidden">
-                          <div className="grid h-[22%]" style={{ gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? element.background, color: element.tableHeaderColor ?? "#ffffff", fontFamily: element.fontFamily, fontWeight: element.bold ? 700 : 600, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
+                          <div className="grid h-[22%]" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? element.background, color: element.tableHeaderColor ?? "#ffffff", fontFamily: element.fontFamily, fontWeight: element.bold ? 700 : 600, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
                             {columns.map((column, index) => <span key={`${column}-${index}`} className="truncate px-1 py-0.5 text-[7px]" title={column} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : "1px solid #ffffff55" }}>{column}</span>)}
                           </div>
                           <div className="h-[78%] overflow-hidden" style={{ background: element.tableRowBackground ?? "#ffffff", color: element.color, fontFamily: element.fontFamily }}>
-                            <div className={element.tableAutoRowHeight !== false ? "grid items-start py-1" : "grid h-1/2 items-center"} style={{ gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
-                            <div className={element.tableAutoRowHeight !== false ? "grid items-start py-1" : "grid h-1/2 items-center"} style={{ gridTemplateColumns: tableTracks(element), background: element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
+                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
+                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
                           </div>
                         </div>
                     : <span className="w-full truncate px-1">{styledPreview(previewText(element), element)}</span>}
@@ -670,7 +676,23 @@ export default function RdlQuotationDesigner({
           </div>
           <div className="grid grid-cols-2 gap-2"><label className="text-[8px] text-muted">Font size<input disabled={disabled} type="number" min="5" max="36" value={selected.fontSize} onChange={event => update(selected.id, { fontSize: Number(event.target.value) })} className="mt-1 h-7 w-full rounded border border-line px-1 text-[9px]"/></label><label className="text-[8px] text-muted">Font<select disabled={disabled} value={selected.fontFamily} onChange={event => update(selected.id, { fontFamily: event.target.value })} className="mt-1 h-7 w-full rounded border border-line bg-white px-1 text-[8px]">{FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select></label></div>
           <div className="flex items-center gap-1"><label className="flex flex-1 items-center gap-1 text-[8px] text-muted">Text <input disabled={disabled} type="color" value={selected.color} onChange={event => update(selected.id, { color: event.target.value })} className="h-7 w-8"/></label><label className="flex flex-1 items-center gap-1 text-[8px] text-muted">Fill <input disabled={disabled} type="color" value={selected.background === "transparent" ? "#ffffff" : selected.background} onChange={event => update(selected.id, { background: event.target.value })} className="h-7 w-8"/></label><button type="button" disabled={disabled} onClick={() => update(selected.id, { bold: !selected.bold })} className={`rounded border px-2 py-1 text-[9px] ${selected.bold ? "bg-[#eef2f8] font-bold" : ""}`}>B</button></div>
-          <div className="flex gap-1">{([{ value: "left" as const, Icon: AlignLeft }, { value: "center" as const, Icon: AlignCenter }, { value: "right" as const, Icon: AlignRight }]).map(({ value, Icon }) => <button type="button" key={value} disabled={disabled} onClick={() => update(selected.id, { align: value })} className={`rounded border p-1 ${selected.align === value ? "bg-[#eef2f8]" : ""}`}><Icon size={12}/></button>)}</div>
+          {selected.kind === "table" ? <fieldset className="rounded border border-line p-2">
+            <legend className="px-1 text-[10px] font-semibold">Table content alignment</legend>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[10px] text-muted">Horizontal
+                <select disabled={disabled} value={selected.tableHorizontalAlign ?? ""} className="mt-1 h-8 w-full rounded border border-line bg-white px-1 text-xs"
+                  onChange={e => update(selected.id, { tableHorizontalAlign: (e.target.value || undefined) as DesignerElement["tableHorizontalAlign"] })}>
+                  <option value="">Default</option><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+                </select>
+              </label>
+              <label className="text-[10px] text-muted">Vertical
+                <select disabled={disabled} value={selected.tableVerticalAlign ?? ""} className="mt-1 h-8 w-full rounded border border-line bg-white px-1 text-xs"
+                  onChange={e => update(selected.id, { tableVerticalAlign: (e.target.value || undefined) as DesignerElement["tableVerticalAlign"] })}>
+                  <option value="">Default</option><option value="top">Top</option><option value="middle">Middle</option><option value="bottom">Bottom</option>
+                </select>
+              </label>
+            </div>
+          </fieldset> : <div className="flex gap-1">{([{ value: "left" as const, Icon: AlignLeft }, { value: "center" as const, Icon: AlignCenter }, { value: "right" as const, Icon: AlignRight }]).map(({ value, Icon }) => <button type="button" key={value} disabled={disabled} onClick={() => update(selected.id, { align: value })} className={`rounded border p-1 ${selected.align === value ? "bg-[#eef2f8]" : ""}`}><Icon size={12}/></button>)}</div>}
           {selected.kind === "image" && <><label className="block text-[8px] text-muted">Image file<input disabled={disabled} type="file" accept="image/png,image/jpeg" onChange={imageUpload} className="mt-1 w-full text-[8px]"/></label><label className="block text-[8px] text-muted">Image URL<input disabled={disabled} value={selected.imageUrl ?? ""} onChange={event => update(selected.id, { imageUrl: event.target.value || undefined, imageDataUrl: undefined })} className="mt-1 h-7 w-full rounded border border-line px-2 text-[8px]" placeholder="/brand/high-tech-group-logo.png"/></label></>}
         </div> : selectedIds.length > 1 ? <p className="text-[9px] leading-4 text-muted">Multiple objects selected. Drag any selected object to move them together, or choose Group to make them move as one in future selections. Use Ungroup to release grouped objects.</p> : <p className="text-[9px] leading-4 text-muted">Select an element to edit its binding, region, page, size, position, typography, color, and table/image styling. Shift-click or Ctrl/Cmd-click to select several objects.</p>}
       </aside>

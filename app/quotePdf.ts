@@ -1,4 +1,4 @@
-import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice, quoteShippingTotal } from "@shared/quoteMath";
+import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
 import {
   areQuotationAddressesSame,
   HIGH_TECH_GROUP_DELIVERY_LAYOUT,
@@ -44,6 +44,25 @@ function drawDocumentNotes(doc: import("jspdf").jsPDF, blocks: { label: string; 
     }
     y += 2;
   }
+}
+
+function cellPosition(doc: import("jspdf").jsPDF, element: QuoteLayoutElement, x: number, y: number,
+  width: number, height: number, count: number, fallbackY: number, fallbackAlign: QuoteLayoutElement["align"] = "left", padding = 1) {
+  const align = element.tableHorizontalAlign ?? fallbackAlign;
+  const textX = align === "center" ? x + width / 2 : align === "right" ? x + width - padding : x + padding;
+  const em = doc.getFontSize() / doc.internal.scaleFactor;
+  const blockHeight = em + Math.max(0, count - 1) * em * doc.getLineHeightFactor();
+  const slack = Math.max(0, height - blockHeight);
+  const inset = Math.min(1, slack / 2);
+  const offset = element.tableVerticalAlign === "bottom" ? slack - inset : element.tableVerticalAlign === "middle" ? slack / 2 : inset;
+  const textY = y + (element.tableVerticalAlign ? offset + em * 0.8 : fallbackY);
+  return { textX, textY, align };
+}
+
+function drawCell(doc: import("jspdf").jsPDF, element: QuoteLayoutElement, lines: string[], x: number, y: number,
+  width: number, height: number, fallbackY: number, fallbackAlign: QuoteLayoutElement["align"] = "left", padding = 1) {
+  const { textX, textY, align } = cellPosition(doc, element, x, y, width, height, lines.length, fallbackY, fallbackAlign, padding);
+  drawStyledLines(doc, lines, textX, textY, element, align);
 }
 
 function drawStyledLines(doc: import("jspdf").jsPDF, lines: string[], x: number, y: number, element: QuoteLayoutElement, align: "left" | "right" | "center" = "left") {
@@ -265,7 +284,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (key === "supplier") return fields.showSupplier;
     if (key === "unitCost") return fields.showUnitCost;
     if (key === "markup") return fields.showMarkup;
-    if (key === "shippingCost") return fields.showShippingCost;
+    if (key === "shippingCost") return false;
     if (key === "quantityToShip") return fields.showQuantityToShip;
     if (key === "quantityShipped") return fields.showQuantityShipped;
     if (key === "quantityInvoiced") return fields.showQuantityInvoiced;
@@ -275,10 +294,11 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const columnsForPage = (element: QuoteLayoutElement) => {
     const columns = element.columns ?? tableColumns;
     const visible = columns.map((label, index) => ({ label, index, binding: bindingFor(element, index, label) })).filter(column => {
+      if (column.binding === "shippingCost" || inferColumnBinding(column.label) === "shippingCost") return false;
       if (technical) return !restrictedColumnBindings.has(column.binding) && !TECHNICAL_RESTRICTED.test(column.label);
       return itemColumnVisible(column.binding);
     });
-    if (!technical && totals.shippingTotal > 0 && !visible.some(column => column.binding === "shippingCost") && element.id === "htg-products") visible.push({ label: "Shipping cost", index: -2, binding: "shippingCost" });
+
     return technical && !visible.some(column => column.binding === "datasheet") ? [...visible, { label: "Datasheet", index: -1, binding: "datasheet" }] : visible;
   };
 
@@ -443,7 +463,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (binding === "tax") { const rate = item.lineTaxPercent ?? quote.taxPercent; return rate > 0 ? `${rate}%` : "—"; }
     if (binding === "unitCost") return NUMBER(item.unitCost * quote.fxRate * conversionFactor, targetCurrency);
     if (binding === "markup") return `${item.markupPercent}%`;
-    if (binding === "shippingCost") return NUMBER(quoteShippingTotal(item) * conversionFactor, targetCurrency);
+
     if (binding === "quantityToShip") return String(quantityToBeDelivered(item));
     if (binding === "quantityShipped") return String(item.quantityShipped ?? 0);
     if (binding === "quantityInvoiced") return String(item.quantityInvoiced ?? 0);
@@ -558,7 +578,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     doc.setTextColor(textColor);
     let headerX = x;
     headerLines.forEach((lines, col) => {
-      drawStyledLines(doc, lines, headerX + 1, y + (auto ? baseline : baseHeight * 0.68), element);
+      drawCell(doc, element, lines, headerX, y, widths[col], headerHeight, auto ? baseline : baseHeight * 0.68);
       headerX += widths[col];
     });
     drawTableCellLines(element, x, y, width, headerHeight, widths);
@@ -572,18 +592,19 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       columns.forEach((column, columnIndex) => {
         const datasheetUrl = technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl : "";
         const lines = cells[columnIndex];
-        const textX = cellX + 1;
-        const textY = yPos + baseline;
+        const { textX, textY, align } = cellPosition(doc, element, cellX, yPos, widths[columnIndex], rowHeight, datasheetUrl ? 1 : lines.length, baseline);
+
         if (datasheetUrl && firstLine === 0) {
           const linkWidth = Math.min(Math.max(1, widths[columnIndex] - 2), doc.getTextWidth("LINK"));
           doc.setTextColor("#0f4ba3");
-          doc.text("LINK", textX, textY);
+          doc.text("LINK", textX, textY, { align });
           doc.link(cellX, yPos, widths[columnIndex], rowHeight, { url: datasheetUrl });
           doc.setTextColor(element.color);
           doc.setDrawColor("#0f4ba3");
-          doc.line(textX, textY + 0.35, textX + linkWidth, textY + 0.35);
+          const startX = textX - (align === "right" ? linkWidth : align === "center" ? linkWidth / 2 : 0);
+          doc.line(startX, textY + 0.35, startX + linkWidth, textY + 0.35);
         } else if (lines.length) {
-          drawStyledLines(doc, lines, textX, textY, element);
+          drawStyledLines(doc, lines, textX, textY, element, align);
         }
         cellX += widths[columnIndex];
       });
@@ -649,8 +670,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       bindings.forEach((binding, colIndex) => {
         const text = binding === "value" ? amount : label;
         const align = binding === "value" ? "right" : "left";
-        const textX = align === "right" ? cellX + widths[colIndex] - 1 : cellX + 1;
-        drawStyledLines(doc, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), textX, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), element, align);
+
+        drawCell(doc, element, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX, rowY, widths[colIndex], rowHeight, Math.min(rowHeight - 1, element.fontSize * 0.42), align);
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
@@ -702,7 +723,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       let cellX = x;
       bindings.forEach((binding, colIndex) => {
         const text = binding === "value" ? value : label;
-        drawStyledLines(doc, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX + 1, rowY + Math.min(rowHeight - 1, element.fontSize * 0.42), element);
+        drawCell(doc, element, doc.splitTextToSize(text, Math.max(1, widths[colIndex] - 2)), cellX, rowY, widths[colIndex], rowHeight, Math.min(rowHeight - 1, element.fontSize * 0.42));
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, rowY, width, rowHeight, widths);
@@ -738,7 +759,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     doc.setTextColor(headerColor);
     let headX = x;
     columns.forEach((col, colIndex) => {
-      doc.text(doc.splitTextToSize(col, Math.max(1, widths[colIndex] - 2)), headX + 1.2, y + headerHeight * 0.68, { maxWidth: Math.max(1, widths[colIndex] - 2) });
+      drawCell(doc, element, doc.splitTextToSize(col, Math.max(1, widths[colIndex] - 2.4)), headX, y, widths[colIndex], headerHeight, headerHeight * 0.68, "left", 1.2);
       headX += widths[colIndex];
     });
     drawTableCellLines(element, x, y, width, headerHeight, widths);
@@ -760,7 +781,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       doc.setTextColor(element.color);
       let cellX = x;
       cellLines.forEach((lines, colIndex) => {
-        drawStyledLines(doc, element.tableAutoRowHeight === false ? lines.slice(0, Math.max(1, Math.floor((rowHeight - 1) / lineHeightMm))) : lines, cellX + 1.2, cursorY + Math.min(rowHeight - 1, lineHeightMm + 0.6), element);
+        drawCell(doc, element, element.tableAutoRowHeight === false ? lines.slice(0, Math.max(1, Math.floor((rowHeight - 1) / lineHeightMm))) : lines, cellX, cursorY, widths[colIndex], rowHeight, Math.min(rowHeight - 1, lineHeightMm + 0.6), "left", 1.2);
         cellX += widths[colIndex];
       });
       drawTableCellLines(element, x, cursorY, width, rowHeight, widths);
@@ -983,8 +1004,8 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     let cellX = x;
     columns.forEach((col, colIndex) => {
       const align = col.binding === "quantityToShip" ? "right" : "left";
-      const textX = align === "right" ? cellX + widths[colIndex] - 1.5 : cellX + 1.5;
-      doc.text(doc.splitTextToSize(col.label, Math.max(1, widths[colIndex] - 3)), textX, y + headerHeight * 0.68, { align, maxWidth: Math.max(1, widths[colIndex] - 3) });
+
+      drawCell(doc, element, doc.splitTextToSize(col.label, Math.max(1, widths[colIndex] - 3)), cellX, y, widths[colIndex], headerHeight, headerHeight * 0.68, align, 1.5);
       cellX += widths[colIndex];
     });
     doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
@@ -1015,8 +1036,8 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
       let rx = x;
       columns.forEach((col, colIndex) => {
         const align = col.binding === "quantityToShip" ? "right" : "left";
-        const textX = align === "right" ? rx + widths[colIndex] - 1.5 : rx + 1.5;
-        drawStyledLines(doc, cellLines[colIndex], textX, cursorY + lineHeightMm + 0.6, element, align);
+
+        drawCell(doc, element, cellLines[colIndex], rx, cursorY, widths[colIndex], rowHeight, lineHeightMm + 0.6, align, 1.5);
         rx += widths[colIndex];
       });
       doc.setDrawColor(quoteTableBorderColor(element)); doc.setLineWidth(quoteTableBorderWidth(element));
