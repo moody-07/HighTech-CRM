@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { AED_PER_USD, convertListingPrice, rankListings, type PriceListing } from "@shared/priceSearch";
+import { stores, AED_PER_USD, convertListingPrice, rankListings, type PriceListing } from "@shared/priceSearch";
 import { DEFAULT_USD_TO_IQD_RATE } from "@shared/quotes";
 
 type SearchResult = {
@@ -50,7 +50,7 @@ export default function AdvancedPriceSearch() {
   return <div className="space-y-5">
     <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
       <h2 className="text-lg font-semibold text-[#183561]">Advanced price search</h2>
-      <p className="mt-1 text-sm text-muted">Compare Iraqi listings from Kenzam and PriceTeq. If no matching local listing is found, search Amazon UAE.</p>
+      <p className="mt-1 text-sm text-muted">Compare prices across Iraq and Dubai. Amazon UAE is checked when no Iraqi prices are found.</p>
       <form onSubmit={search} className="mt-5 flex flex-wrap items-end gap-3">
         <label className="min-w-[200px] flex-1 text-xs font-medium text-[#183561]">
           Product or exact model
@@ -63,14 +63,21 @@ export default function AdvancedPriceSearch() {
         <button disabled={loading || query.trim().length < 2 || !validRate} className="h-10 rounded-lg bg-[#183561] px-5 text-sm font-semibold text-white disabled:opacity-50">{loading ? "Searching…" : "Search prices"}</button>
       </form>
       <p className="mt-3 text-xs text-muted">AED conversion uses 1 USD = {AED_PER_USD} AED. Set the IQD rate for local listings.</p>
+      {(["Iraq", "Dubai"] as const).map(region => <div key={region} className="mt-3 flex flex-wrap gap-3 text-xs">
+        <strong>{region}</strong>
+        {stores.filter(store => store.region === region).map(store =>
+          <a key={store.name} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline"
+            href={query.trim() ? store.search + encodeURIComponent(query.trim()) : new URL(store.search).origin}>{store.name}</a>)}
+      </div>)}
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
     </section>
     {result && <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
       <h3 className="font-semibold text-[#183561]">Results for “{searched}”</h3>
       <div className="mt-2 flex flex-wrap gap-3 text-xs">
-        {result.sources.map(source => <a key={source.name} href={source.url} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">{source.name}{source.available ? "" : " · unavailable"}</a>)}
+        {result.sources.filter(source => !stores.some(store => store.name === source.name)).map(source => <a key={source.name} href={source.url} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">{source.name}{source.available ? "" : " · unavailable"}</a>)}
         {result.amazonStatus !== "not-needed" && <a href={result.amazonUrl} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">Amazon UAE{result.amazonStatus === "unavailable" ? " · open search" : ""}</a>}
       </div>
+      <p className="mt-2 text-xs text-muted">For stores without a matching price, use the links above to search directly.</p>
       {listings.length > 0 ? <div className="mt-4 overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-line text-xs text-muted"><tr><th className="py-2 pr-3">Product</th><th className="px-3">Source</th><th className="px-3 text-right">AED</th><th className="px-3 text-right">USD</th></tr></thead>

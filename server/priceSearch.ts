@@ -1,4 +1,4 @@
-import type { PriceListing } from "../shared/priceSearch";
+import { stores, type PriceListing } from "../shared/priceSearch";
 
 function text(value: string) {
   return value.replace(/<[^>]*>/g, " ").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
@@ -43,11 +43,55 @@ export function parseAmazonListings(html: string, query: string): PriceListing[]
   });
 }
 
+// Only accept product-scoped prices with a known currency and a store-owned link.
+export function parseStore(html: string, store: typeof stores[number], query: string): PriceListing[] {
+  const listings = new Map<string, PriceListing>();
+  const origin = new URL(store.search);
+  function add(name: unknown, href: unknown, amount: unknown, currency: unknown) {
+    if (typeof name !== "string" || typeof href !== "string" || !href.trim() || currency !== store.currency) return;
+    const title = text(name);
+    const price = Number(String(amount).replace(/,/g, ""));
+    if (!title || !matches(title, query) || !Number.isFinite(price) || price <= 0) return;
+    try {
+      const url = new URL(href.replace(/&amp;/g, "&"), origin);
+      if (url.origin !== origin.origin || url.username || url.password) return;
+      listings.set(url.href, { source: store.name, title, price, currency: store.currency, url: url.href });
+    } catch { /* Ignore invalid product links. */ }
+  }
+  function visit(node: unknown, depth = 0): void {
+    if (!node || typeof node !== "object" || depth > 12) return;
+    if (Array.isArray(node)) return node.forEach(child => visit(child, depth + 1));
+    const obj = node as Record<string, unknown>;
+    if (obj["@type"] === "Product") {
+      for (const item of [obj.offers].flat()) {
+        if (!item || typeof item !== "object") continue;
+        const offer = item as Record<string, unknown>;
+        add(obj.name, offer.url || obj.url, offer.price ?? offer.lowPrice, offer.priceCurrency);
+      }
+    }
+    for (const key of ["@graph", "mainEntity", "itemListElement", "item"]) visit(obj[key], depth + 1);
+  }
+  for (const script of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { visit(JSON.parse(script[1])); } catch { /* Other product cards may still be valid. */ }
+  }
+  for (const card of html.split(/(?=<[^<>]*itemtype=["']https?:\/\/schema.org\/Product["'])/i).slice(1)) {
+    const tags = card.match(/<[^<>]+>/g) ?? [];
+    function prop(key: string) {
+      const tag = tags.find(t => t.includes('itemprop="' + key + '"'));
+      return tag?.match(/(?:content|href)="([^"]+)"/i)?.[1];
+    }
+    const anchor = card.match(/<a\b[^>]*href="([^"]+)"[^>]*>([^<>]+)<\/a>/i);
+    add(prop("name") || anchor?.[2], prop("url") || anchor?.[1], prop("price"), prop("priceCurrency"));
+  }
+  return Array.from(listings.values());
+}
+
 export async function searchPrices(query: string) {
   const q = encodeURIComponent(query);
   const sources = [
     { name: "Kenzam" as const, url: "https://www.kenzam.com/search?q=" + q + "&lan=en" },
     { name: "PriceTeq" as const, url: "https://priceteq.com/iq/search?q=" + q },
+    ...stores.map(store => ({ name: store.name, url: store.search + q, store })),
   ];
   async function page(url: string) {
     const response = await fetch(url, { signal: AbortSignal.timeout(12000), cache: "no-store" });
@@ -56,15 +100,17 @@ export async function searchPrices(query: string) {
   }
   const results = await Promise.all(sources.map(async source => {
     try {
-      return { name: source.name, url: source.url, available: true, listings: parseIraqListings(await page(source.url), source.name, query) };
+      const html = await page(source.url);
+      const listings = "store" in source ? parseStore(html, source.store, query) : parseIraqListings(html, source.name, query);
+      return { name: source.name, url: source.url, available: true, listings };
     } catch {
       return { name: source.name, url: source.url, available: false, listings: [] as PriceListing[] };
     }
   }));
-  const listings = results.flatMap(result => result.listings);
+  const listings = results.flatMap(result => result.listings.slice(0, 14));
   const amazonUrl = "https://www.amazon.ae/s?k=" + q;
   let amazonStatus: "not-needed" | "available" | "unavailable" = "not-needed";
-  if (!listings.length) {
+  if (!listings.some(item => item.currency === "IQD")) {
     try {
       const html = await page(amazonUrl);
       if (/robot|captcha|automated access|javascript is disabled/i.test(html)) throw new Error("Source unavailable");

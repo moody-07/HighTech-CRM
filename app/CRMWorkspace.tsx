@@ -407,6 +407,10 @@ export default function CRMWorkspace() {
   const selectedOpportunity = state.opportunities.find(opportunity => opportunity.id === selectedOpportunityId) ?? null;
   const updateQuote = (quoteId: string, updater: (quote: Quotation) => Quotation) => updateState(current => ({ ...current, quotations: current.quotations.map(quote => quote.id === quoteId ? updater(quote) : quote) }));
 
+  const saveContact = (person: ManualContact) => {
+    if (!canWrite || !persistent) return;
+    updateState(current => ({ ...current, manualContacts: [...(current.manualContacts ?? []), person] }));
+  };
   const findCustomerRecord = (name: string) => state.customers.find(item => item.name.trim().toLowerCase() === name.trim().toLowerCase());
   const customerAddressDefault = (name: string) => {
     const match = findCustomerRecord(name);
@@ -474,8 +478,8 @@ export default function CRMWorkspace() {
   const saveQuotation = (event: FormEvent) => {
     event.preventDefault();
     const opportunity = state.opportunities.find(item => item.id === quoteDraft.opportunityId);
-    const customerRecord = findCustomerRecord(quoteDraft.customer);
-    const contactRecord = customerRecord?.contacts.find(person => person.name.toLowerCase() === quoteDraft.contact.trim().toLowerCase());
+
+
     const { number, sequence } = nextAvailableQuotationNumber(state.quotations, state.settings.quoteNumbering);
     const customerName = quoteDraft.customer.trim() || "To Be Selected";
     const created: Quotation = {
@@ -485,8 +489,8 @@ export default function CRMWorkspace() {
       title: opportunity?.title || customerName,
       customer: customerName,
       contact: quoteDraft.contact.trim(),
-      contactEmail: quoteDraft.contactEmail.trim() || contactRecord?.email || "",
-      contactPhone: quoteDraft.contactPhone.trim() || contactRecord?.phone || "",
+      contactEmail: quoteDraft.contactEmail.trim(),
+      contactPhone: quoteDraft.contactPhone.trim(),
       paymentTerms: "",
       billTo: quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
       shipTo: quoteDraft.shipTo || quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
@@ -1053,7 +1057,7 @@ export default function CRMWorkspace() {
           }}>Delete opportunity</ActionButton></div>}
           {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent}/>}
           {section === "opportunities" && (selectedOpportunity ? <OpportunityDetailView state={state} opportunity={selectedOpportunity} canWrite={canWrite && persistent} onBack={() => setSelectedOpportunityId(null)} onCreateQuote={() => openQuoteForOpportunity(selectedOpportunity)} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }} onUploadReference={file => uploadReference("opportunity", selectedOpportunity.id, file)} onStageChange={stage => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === selectedOpportunity.id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))}/> : <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onOpenOpportunity={item => setSelectedOpportunityId(item.id)} onCreateQuote={openQuoteForOpportunity} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }}/>) }
-          {section === "quotations" && (selectedQuote ? <QuotationEditor quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
+          {section === "quotations" && (selectedQuote ? <QuotationEditor onSaveContact={saveContact} quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
             : <QuotationsView state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
           {section === "price-search" && <AdvancedPriceSearch/>}
@@ -1070,7 +1074,7 @@ export default function CRMWorkspace() {
 
       {/* Shared datalists backed by live SharePoint Customers & Contacts */}
       <datalist id="crm-customers-list">
-        {state.customers.map(customer => <option key={customer.id} value={customer.name}/>)}
+        {Array.from(new Set([...state.customers.map(c => c.name), ...(state.manualContacts ?? []).map(c => c.company)])).map(name => <option key={name} value={name}/> )}
       </datalist>
       <datalist id="crm-contacts-list">
         {state.customers.flatMap(customer => customer.contacts.map((contact, idx) => <option key={`${customer.id}-${idx}`} value={contact.name}>{customer.name}</option>))}
@@ -1129,9 +1133,9 @@ export default function CRMWorkspace() {
                     ...current,
                     opportunityId: e.target.value,
                     customer: customerName,
-                    contact: opportunity?.contact || primaryContact?.name || current.contact,
-                    contactEmail: opportunity?.contactEmail || primaryContact?.email || current.contactEmail,
-                    contactPhone: primaryContact?.phone || current.contactPhone,
+                    contact: opportunity?.contact || primaryContact?.name || "",
+                    contactEmail: opportunity?.contactEmail || primaryContact?.email || "",
+                    contactPhone: primaryContact?.phone || "",
                     billTo: addr || customerName || current.billTo,
                     shipTo: addr || customerName || current.shipTo,
                   }));
@@ -1149,25 +1153,16 @@ export default function CRMWorkspace() {
                   setQuoteDraft(current => ({
                     ...current,
                     customer: name,
-                    contact: primary?.name ?? current.contact,
-                    contactEmail: primary?.email ?? current.contactEmail,
-                    contactPhone: primary?.phone ?? current.contactPhone,
+                    contact: primary?.name ?? "",
+                    contactEmail: primary?.email ?? "",
+                    contactPhone: primary?.phone ?? "",
                     billTo: addr || (record ? name : current.billTo),
                     shipTo: addr || (record ? name : current.shipTo),
                   }));
                 }}/>
               </Field>
-              <Field label="Contact">
-                <input list="crm-contacts-list" className={inputClass} placeholder="Contact name" value={quoteDraft.contact} onChange={e => {
-                  const contactName = e.target.value;
-                  const customer = findCustomerRecord(quoteDraft.customer);
-                  const match = customer?.contacts.find(c => c.name.toLowerCase() === contactName.trim().toLowerCase());
-                  setQuoteDraft(current => ({ ...current, contact: contactName, contactEmail: match?.email ?? current.contactEmail, contactPhone: match?.phone ?? current.contactPhone }));
-                }}/>
-              </Field>
-              <Field label="Contact email">
-                <input type="email" className={inputClass} placeholder="contact@company.com" value={quoteDraft.contactEmail} onChange={e => setQuoteDraft({ ...quoteDraft, contactEmail: e.target.value })}/>
-              </Field>
+              <QuoteContactFields key={quoteDraft.customer} state={state} value={quoteDraft} disabled={!canWrite || !persistent}
+                onChange={fields => setQuoteDraft(current => ({ ...current, ...fields }))} onSave={saveContact}/>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Bill to"><textarea className={textAreaClass} value={quoteDraft.billTo} onChange={e => setQuoteDraft({ ...quoteDraft, billTo: e.target.value })}/></Field>
@@ -1331,7 +1326,76 @@ function QuotationsView({ state, canWrite, onCreate, onOpen, onDelete, userEmail
   </>;
 }
 
-function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onUploadReference, onRemoveItem, onReturnItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf, onExportItems, onImportItems, onPurchaseOrder, onDeliveryRequest }: { quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onUploadReference: (file: File) => Promise<void>; onRemoveItem: (id: string) => void; onReturnItem: (id: string, quantity: number) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: (format: "iqd" | "usd" | "technical") => void; onExportItems: () => void; onImportItems: (file: File) => void; onPurchaseOrder: () => void; onDeliveryRequest: () => void }) {
+type ManualContact = NonNullable<WorkspaceState["manualContacts"]>[number];
+type ContactFields = { contact: string; contactEmail: string; contactPhone: string };
+const contactKey = (value: string) => value.trim().toLowerCase();
+
+function QuoteContactFields({ state, value, disabled, onChange, onSave }: {
+  state: WorkspaceState;
+  value: Omit<ContactFields, "contactPhone"> & { customer: string; contactPhone?: string };
+  disabled: boolean;
+  onChange: (fields: ContactFields) => void;
+  onSave: (person: ManualContact) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [position, setPosition] = useState("");
+  const blank = { contact: "", contactEmail: "", contactPhone: "" };
+  const [draft, setDraft] = useState(blank);
+  const fields = adding ? draft : { ...value, contactPhone: value.contactPhone ?? "" };
+  function change(patch: Partial<ContactFields>) {
+    const next = { contact: fields.contact, contactEmail: fields.contactEmail, contactPhone: fields.contactPhone, ...patch };
+    if (adding) setDraft(next);
+    else onChange(next);
+  }
+  const company = value.customer.trim();
+  const people = [
+    ...(state.manualContacts ?? []).filter(c => contactKey(c.company) === contactKey(company)),
+    ...(state.customers.find(c => contactKey(c.name) === contactKey(company))?.contacts ?? []),
+  ];
+  const email = fields.contactEmail?.trim() ?? "";
+  const duplicate = people.some(c => email && c.email
+    ? contactKey(c.email) === contactKey(email)
+    : contactKey(c.name) === contactKey(fields.contact));
+  const valid = company && company !== "To Be Selected" && fields.contact.trim() && (!email || /^[^\s@]+@[^\s@]+$/.test(email));
+  function select(index: string) {
+    const person = index === "" ? undefined : people[Number(index)];
+    onChange({ contact: person?.name ?? "", contactEmail: person?.email ?? "", contactPhone: person?.phone ?? "" });
+  }
+  return <div className="col-span-full grid gap-3 sm:grid-cols-2">
+    <div className="col-span-full flex flex-wrap items-center gap-2">
+      {!adding && people.length > 0 && <select aria-label="Saved contacts" className={selectClass + " max-w-xs"} disabled={disabled} value="" onChange={e => select(e.target.value)}>
+        <option value="" disabled>Select a saved contact</option>
+        {people.map((person, i) => <option key={i} value={i}>{person.name} {person.email || person.phone}</option>)}
+      </select>}
+      {!adding && <button type="button" disabled={disabled} className="text-xs font-semibold text-blue-700" onClick={() => {
+        setDraft(blank); setPosition(""); setAdding(true);
+      }}>+ Add contact</button>}
+      {adding && <span className="text-xs">New contact for {company || "the customer above"}</span>}
+    </div>
+    <Field label="Contact"><input className={inputClass} disabled={disabled} required={adding} value={fields.contact} onChange={e => {
+      const contact = e.target.value;
+      const matches = adding ? [] : people.filter(c => contactKey(c.name) === contactKey(contact));
+      const match = matches.length === 1 ? matches[0] : undefined;
+      change(adding ? { contact } : { contact, contactEmail: match?.email ?? "", contactPhone: match?.phone ?? "" });
+    }}/></Field>
+    <Field label="Contact email"><input type="email" className={inputClass} disabled={disabled} value={fields.contactEmail ?? ""} onChange={e => change({ contact: fields.contact, contactEmail: e.target.value })}/></Field>
+    <Field label="Contact phone"><input type="tel" className={inputClass} disabled={disabled} value={fields.contactPhone ?? ""} onChange={e => change({ contact: fields.contact, contactPhone: e.target.value })}/></Field>
+    {adding && <>
+      <Field label="Job title"><input className={inputClass} disabled={disabled} value={position} onChange={e => setPosition(e.target.value)}/></Field>
+      <div className="col-span-full flex flex-wrap items-center gap-3 text-xs">
+        <button type="button" disabled={disabled || !valid || duplicate} className="rounded bg-blue-800 px-3 py-2 text-white disabled:opacity-50" onClick={() => {
+          onSave({ id: newId(), company, name: fields.contact.trim(), email, phone: fields.contactPhone?.trim() ?? "", position: position.trim() });
+          onChange(draft);
+          setAdding(false);
+        }}>Save contact</button>
+        <button type="button" onClick={() => { setAdding(false); }}>Cancel</button>
+        <span>{duplicate ? "Already saved for this company." : "Enter the company and name to save this contact in CRM."}</span>
+      </div>
+    </>}
+  </div>;
+}
+
+function QuotationEditor({ onSaveContact, quote, state, canWrite, onBack, onUpdate, onUploadReference, onRemoveItem, onReturnItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf, onExportItems, onImportItems, onPurchaseOrder, onDeliveryRequest }: { onSaveContact: (person: ManualContact) => void; quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onUploadReference: (file: File) => Promise<void>; onRemoveItem: (id: string) => void; onReturnItem: (id: string, quantity: number) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: (format: "iqd" | "usd" | "technical") => void; onExportItems: () => void; onImportItems: (file: File) => void; onPurchaseOrder: () => void; onDeliveryRequest: () => void }) {
   const itemImportRef = useRef<HTMLInputElement>(null);
   const [quoteNumberDraft, setQuoteNumberDraft] = useState(quote.number);
   const [clientReferenceDraft, setClientReferenceDraft] = useState(quote.clientReference ?? "");
@@ -1396,23 +1460,18 @@ function QuotationEditor({ quote, state, canWrite, onBack, onUpdate, onUploadRef
                 onUpdate(current => ({
                   ...current,
                   customer: name,
-                  contact: primary?.name ?? current.contact,
-                  contactEmail: primary?.email ?? current.contactEmail,
+                  contact: primary?.name ?? "",
+                  contactEmail: primary?.email ?? "",
+                  contactPhone: primary?.phone ?? "",
                   billTo: addr || current.billTo,
                   shipTo: addr || current.shipTo,
                 }));
               }}/>
             </Field>
-            <Field label="Contact">
-              <input disabled={!canWrite} list="crm-contacts-list" className={inputClass} value={quote.contact} onChange={e => {
-                const contactName = e.target.value;
-                const customer = findCustomer(quote.customer);
-                const match = customer?.contacts.find(person => person.name.toLowerCase() === contactName.trim().toLowerCase());
-                onUpdate(current => ({ ...current, contact: contactName, contactEmail: match?.email ?? current.contactEmail }));
-              }}/>
-            </Field>
+            <QuoteContactFields key={quote.id + ":" + quote.customer} state={state} value={quote} disabled={!canWrite}
+              onChange={fields => onUpdate(current => ({ ...current, ...fields }))} onSave={onSaveContact}/>
             <Field label="Bill to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.billTo} onChange={e => onUpdate(current => ({ ...current, billTo: e.target.value }))}/></Field>
-            <Field label="Ship to · address and contact phone"><textarea disabled={!canWrite} className={textAreaClass} value={`${quote.shipTo}${quote.contactPhone ? `\nPhone: ${quote.contactPhone}` : ""}`} onChange={e => { const [address, phone] = e.target.value.split(/\nPhone:\s*/i, 2); onUpdate(current => ({ ...current, shipTo: address, contactPhone: phone ?? "" })); }}/></Field>
+            <Field label="Ship to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.shipTo} onChange={e => onUpdate(current => ({ ...current, shipTo: e.target.value }))}/></Field>
           </div>
           <div className="mt-3 max-w-xl space-y-3">
             <Field label="Payment terms"><input disabled={!canWrite} list="payment-term-options" className={inputClass} maxLength={500} value={quote.paymentTerms ?? ""} onChange={e => onUpdate(current => ({ ...current, paymentTerms: e.target.value }))} placeholder="Select a term or type your own"/>
@@ -1562,6 +1621,7 @@ function ContactsView({ state, canWrite, persistent, onSynced }: { state: Worksp
     ...state.customers.flatMap(customer => customer.contacts.map(contact => ({ ...contact, company: customer.name, customerId: customer.id }))),
     ...state.quotations.map(quote => ({ name: quote.contact, email: quote.contactEmail, company: quote.customer, id: undefined, phone: quote.contactPhone, position: undefined, customerId: quote.opportunityId })),
     ...state.opportunities.filter(opportunity => opportunity.contact || opportunity.contactEmail).map(opportunity => ({ name: opportunity.contact, email: opportunity.contactEmail, company: opportunity.company, id: undefined, phone: undefined, position: undefined, customerId: opportunity.customerId ?? opportunity.id })),
+    ...(state.manualContacts ?? []).map(person => ({ ...person, customerId: "" })),
   ].filter(contact => contact.name || contact.email);
   const contactRows = [...new Map(allContacts.map(contact => [`${(contact.email || contact.name).trim().toLowerCase()}|${contact.company.trim().toLowerCase()}`, contact])).values()]
     .filter(contact => `${contact.name} ${contact.email ?? ""} ${contact.company} ${contact.position ?? ""}`.toLowerCase().includes(query.toLowerCase()));

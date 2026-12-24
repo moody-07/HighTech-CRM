@@ -390,6 +390,7 @@ export interface WorkspaceState {
   opportunities: Opportunity[];
   products: Product[];
   quotations: Quotation[];
+  manualContacts?: Array<{ id: string; company: string; name: string; email: string; phone: string; position: string }>;
   customers: CustomerRecord[];
   vendors: VendorRecord[];
 }
