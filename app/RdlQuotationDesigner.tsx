@@ -49,7 +49,7 @@ const DELIVERY_ITEM_COLUMN_OPTIONS = [
 
 const TOTAL_ROW_OPTIONS: Array<{ key: QuoteTotalRow; label: string }> = [
   { key: "costSubtotal", label: "Cost subtotal" }, { key: "markupAmount", label: "Markup amount" },
-  { key: "subtotal", label: "Subtotal" }, { key: "shipping", label: "Shipping total" }, { key: "discount", label: "Discount" }, { key: "tax", label: "Tax" }, { key: "grandTotal", label: "Grand total" },
+  { key: "subtotal", label: "Subtotal" }, { key: "discount", label: "Discount" }, { key: "tax", label: "Tax" }, { key: "grandTotal", label: "Grand total" },
 ];
 
 const QUOTE_INFO_OPTIONS: Array<{ key: QuoteInfoRow; label: string }> = [
@@ -543,7 +543,7 @@ export default function RdlQuotationDesigner({
               {element.kind === "image" ? (previewImage(element) ? <img src={previewImage(element)} alt={element.text} className="h-full w-full object-fill"/> : <span className="m-auto text-[8px]">{element.text}</span>)
                 : element.kind === "shape" ? element.shapeType === "line" ? <div className="w-full border-t" style={{ borderColor: element.color }}/> : null
                   : element.kind === "table" ? element.tableType === "totals" ? <div className="flex h-full w-full flex-col overflow-hidden" style={{ color: element.tableTotalsTextColor ?? element.color, fontFamily: element.fontFamily }}>
-                    {(element.totalRows ?? []).map(row => {
+                    {(element.totalRows ?? []).filter(row => row !== "shipping").map(row => {
                       const labelText = element.totalLabels?.[row] ?? TOTAL_ROW_OPTIONS.find(option => option.key === row)?.label ?? row;
                       const valueText = row === "grandTotal" ? "QUOTE CURRENCY 0.00" : "0.00";
                       const cells = element.columns?.length === 1 ? [element.columnBindings?.[0] === "value" ? valueText : labelText] : totalsSwapped ? [valueText, labelText] : [labelText, valueText];
