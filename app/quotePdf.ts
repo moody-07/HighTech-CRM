@@ -1,3 +1,4 @@
+import { documentItem, warrantyLine } from "@shared/documentItems";
 import { deliveryColumns, deliveryDesign, deliveryTitle, deliveryValues } from "./deliveryStyle";
 import { quotationLayout, cleanAddress, flowRecipient } from "./quotationStyle";
 import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
@@ -262,6 +263,7 @@ async function loadAssetsIntoPdf(doc: import("jspdf").jsPDF, layout: QuoteLayout
 }
 
 export async function createQuotationPdf(quote: Quotation, format: PdfFormat, settings: WorkspaceState["settings"]): Promise<void> {
+  quote = { ...quote, items: quote.items.filter(documentItem) };
   const technical = format === "technical";
   const targetCurrency: CurrencyCode = format === "iqd" ? "IQD" : "USD";
   let conversionFactor = 1;
@@ -310,6 +312,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const columnsForPage = (element: QuoteLayoutElement) => {
     const columns = element.columns ?? tableColumns;
     const visible = columns.map((label, index) => ({ label, index, binding: bindingFor(element, index, label) })).filter(column => {
+      if (column.binding === "warranty" || inferColumnBinding(column.label) === "warranty") return false;
       if (column.binding === "shippingCost" || inferColumnBinding(column.label) === "shippingCost") return false;
       if (technical) return !restrictedColumnBindings.has(column.binding) && !TECHNICAL_RESTRICTED.test(column.label);
       return itemColumnVisible(column.binding);
@@ -349,7 +352,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const values = [...new Set(quote.items.map(item => item[key]?.trim()).filter(Boolean))];
     return values.length === 1 && quote.items.every(item => item[key]?.trim()) ? values[0] : "";
   };
-  const common = { warranty: fields.showWarranty ? collectTerm("warranty") : "", availability: fields.showAvailability ? collectTerm("availability") : "" };
+  const common = { warranty: "", availability: fields.showAvailability ? collectTerm("availability") : "" };
   const labeled = (name: string, value?: string) => value?.trim() ? name + ": " + value.trim() : "";
   const shipTo = cleanAddress(quote.shipTo, quote.customer);
   const sameAddress = Boolean(billTo && shipTo && areQuotationAddressesSame(billTo, shipTo));
@@ -495,8 +498,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       const supplements: string[] = [];
       if (branded && fields.showSku && item.sku && !item.description?.includes(item.sku) && !elementBindings.includes("partNo")) supplements.push(item.sku);
       if (branded && fields.showAvailability && item.availability && !common.availability && !elementBindings.includes("availability")) supplements.push("Delivery: " + item.availability);
-      if (branded && fields.showWarranty && item.warranty && !common.warranty && !elementBindings.includes("warranty")) supplements.push("Warranty: " + item.warranty);
-      return [item.description, supplements.join(" · ")].filter(Boolean).join("\n") || "—";
+      return [item.description, supplements.join(" · "), warrantyLine(quote, item, fields.showWarranty)].filter(Boolean).join("\n") || "—";
     }
     if (binding === "quantity") return String(item.quantity);
     if (binding === "unit") return item.unit?.trim() || "Each";
@@ -596,7 +598,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const drawTable = (element: QuoteLayoutElement, items: QuoteItem[], startIndex: number, maxRows: number, startLine = 0, continuation = false) => {
     const originalColumns = element.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
     const columns = columnsForPage(element);
-    if (!columns.length) return { nextIndex: items.length, nextLine: 0 };
+    if (!items.length || !columns.length) return { nextIndex: items.length, nextLine: 0 };
     const height = hOf(element.height);
     const baseHeight = element.id === "v14-items" ? 10.9 : Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
@@ -687,19 +689,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       nextIndex++;
       nextLine = 0;
     }
-    if (element.id === "v14-items" && nextIndex === items.length && startIndex === 0 && !continuation) {
-      while (yPos + baseHeight < Math.min(yOf(71.7), yOf(totalsTop-1), y+height)) {
-        let left=x;
-        widths.forEach((size, i) => {
-          if (i%2===0) { doc.setFillColor(element.tableAlternateRowColor ?? "#F2F2F2"); doc.rect(left,yPos,size,baseHeight,"F"); }
-          left+=size;
-        });
-        drawTableCellLines(element,x,yPos,width,baseHeight,widths);
-        yPos+=baseHeight;
-      }
-      lastRowBottom=yPos;
-    }
-    if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, auto || totalsTables.length > 0 ? yPos - y : height);
+    if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, yPos - y);
     return { nextIndex, nextLine };
   };
 
@@ -761,7 +751,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   } as const;
 
   const drawQuoteInfoTable = (element: QuoteLayoutElement) => {
-    const rows = (element.quoteInfoRows ?? []).filter(row => !(technical && (row === "currency" || row === "exchangeRate")) && !(row === "clientReference" && !quote.clientReference?.trim()));
+    const rows = (element.quoteInfoRows ?? []).filter(row => resolveBinding(quoteInfoBindings[row], element.dateFormat).trim() && !(technical && (row === "currency" || row === "exchangeRate")) && !(row === "clientReference" && !quote.clientReference?.trim()));
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width), height = hOf(element.height);
     const bindings = element.columnBindings?.length === (element.columns?.length || 2) ? element.columnBindings : ["label", "value"];
@@ -794,6 +784,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const drawTermsTable = (element: QuoteLayoutElement) => {
     const rawRows = element.termsRows ?? [];
     const rows = rawRows.filter(row => {
+      if (row.id === "warranty" || row.binding?.toLowerCase() === "warranty") return false;
+      if (!(row.binding ? resolveBinding(row.binding) : row.text)?.trim()) return false;
       const isPayment = row.id === "payment" || row.binding?.trim().toLowerCase() === "payment terms" || /\bpayment\b/i.test(row.text);
       if (isPayment && !settings.showPaymentDetails) return false;
       if (row.binding?.trim().toLowerCase() === "payment terms" && !quote.paymentTerms?.trim()) return false;
@@ -948,7 +940,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
 export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<void> {
   const requestedItems = quote.items
     .map((item,index) => ({ item, line:index+1, quantity: quantityToBeDelivered(item) }))
-    .filter(row => row.quantity > 0);
+    .filter(row => row.quantity > 0 && documentItem(row.item));
   if (requestedItems.length === 0) {
     throw new Error("Enter a quantity to be shipped on at least one line first.");
   }

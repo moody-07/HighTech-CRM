@@ -21,6 +21,7 @@ export interface QuoteItem {
   lineDiscountPercent?: number;
   lineTaxPercent?: number;
   warranty?: string;
+  productKind?: "auto" | "software" | "hardware";
   availability?: string;
   quantityToShip?: number;
   quantityShipped?: number;
@@ -123,6 +124,7 @@ export interface Product {
 }
 
 export interface Quotation {
+  showItemWarranty?: boolean;
   id: string;
   number: string;
   clientReference?: string;
