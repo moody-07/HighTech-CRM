@@ -407,10 +407,30 @@ export default function CRMWorkspace() {
   const selectedOpportunity = state.opportunities.find(opportunity => opportunity.id === selectedOpportunityId) ?? null;
   const updateQuote = (quoteId: string, updater: (quote: Quotation) => Quotation) => updateState(current => ({ ...current, quotations: current.quotations.map(quote => quote.id === quoteId ? updater(quote) : quote) }));
 
-  const saveContact = (person: ManualContact) => {
-    if (!canWrite || !persistent) return;
-    updateState(current => ({ ...current, manualContacts: [...(current.manualContacts ?? []), person] }));
-  };
+  const [directory, setDirectory] = useState<{ kind: DirectoryKind; done?: (kind: DirectoryKind) => void } | null>(null);
+  const activeDocument = createQuoteOpen ? quoteDraft : section === "quotations" ? selectedQuote : null;
+  const directoryActions = (done?: (kind: DirectoryKind) => void) => <div className="flex flex-wrap gap-2">
+    {(["customer", "contact"] as const).map(kind => <ActionButton key={kind} variant="secondary" icon={Plus} disabled={!canWrite || !persistent}
+      onClick={() => setDirectory({ kind, done })}>Add {kind}</ActionButton>)}
+  </div>;
+  function saveDirectory(customer?: DirectoryCustomer, person?: ManualContact) {
+    if (!directory || !canWrite || !persistent) return;
+    const same = customer && activeDocument && contactKey(customer.name) === contactKey(activeDocument.customer);
+    const patch = customer && activeDocument ? {
+      customer: customer.name, contact: person?.name ?? "", contactEmail: person?.email ?? "", contactPhone: person?.phone ?? "",
+      ...(!same ? { billTo: customer.billTo || customer.name, shipTo: customer.shipTo || customer.name } : {}),
+    } : null;
+    updateState(current => ({
+      ...current,
+      customers: customer && !current.customers.some(c => c.id === customer.id) ? [...current.customers, customer] : current.customers,
+      manualContacts: person ? [...(current.manualContacts ?? []), person] : current.manualContacts,
+    }));
+    if (patch && createQuoteOpen) setQuoteDraft(current => ({ ...current, ...patch }));
+    else if (patch && selectedQuote) updateQuote(selectedQuote.id, current => ({ ...current, ...patch }));
+    directory.done?.(directory.kind);
+    setDirectory(null);
+  }
+
   const findCustomerRecord = (name: string) => state.customers.find(item => item.name.trim().toLowerCase() === name.trim().toLowerCase());
   const customerAddressDefault = (name: string) => {
     const match = findCustomerRecord(name);
@@ -1057,12 +1077,12 @@ export default function CRMWorkspace() {
           }}>Delete opportunity</ActionButton></div>}
           {section === "overview" && <OverviewView state={state} openNewQuote={openNewQuote} newOpportunity={() => setCreateOpportunityOpen(true)} navigate={navigate} canWrite={canWrite && persistent}/>}
           {section === "opportunities" && (selectedOpportunity ? <OpportunityDetailView state={state} opportunity={selectedOpportunity} canWrite={canWrite && persistent} onBack={() => setSelectedOpportunityId(null)} onCreateQuote={() => openQuoteForOpportunity(selectedOpportunity)} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }} onUploadReference={file => uploadReference("opportunity", selectedOpportunity.id, file)} onStageChange={stage => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === selectedOpportunity.id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))}/> : <OpportunitiesView state={state} search={search} canWrite={canWrite && persistent} onCreate={() => setCreateOpportunityOpen(true)} onStageChange={(id, stage) => updateState(current => ({ ...current, opportunities: current.opportunities.map(item => item.id === id ? { ...item, stage, updatedAt: new Date().toISOString() } : item) }))} onOpenOpportunity={item => setSelectedOpportunityId(item.id)} onCreateQuote={openQuoteForOpportunity} onOpenQuote={quote => { navigate("quotations"); setSelectedQuoteId(quote.id); }}/>) }
-          {section === "quotations" && (selectedQuote ? <QuotationEditor onSaveContact={saveContact} quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
-            : <QuotationsView state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
+          {section === "quotations" && (selectedQuote ? <QuotationEditor directoryActions={directoryActions()} quote={selectedQuote} state={state} canWrite={canWrite && persistent} onBack={() => setSelectedQuoteId(null)} onUpdate={updater => updateQuote(selectedQuote.id, updater)} onUploadReference={file => uploadReference("quote", selectedQuote.id, file)} onRemoveItem={itemId => updateQuote(selectedQuote.id, current => ({ ...current, items: current.items.filter(item => item.id !== itemId) }))} onReturnItem={(itemId, quantity) => returnShippedItems(selectedQuote, itemId, quantity)} onCatalog={() => setCatalogOpen(true)} onWriteIn={() => addWriteInItem(selectedQuote)} onTimeline={() => setTimelineOpen(true)} onExportExcel={() => void exportExcel(selectedQuote)} onExportPdf={format => void exportPdf(selectedQuote, format)} onExportItems={() => void exportItemsExcel(selectedQuote)} onImportItems={file => void importItemsExcel(selectedQuote, file)} onPurchaseOrder={() => void exportPurchaseOrder(selectedQuote)} onDeliveryRequest={() => void exportDeliveryRequest(selectedQuote)}/>
+            : <QuotationsView directoryActions={directoryActions()} state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
           {section === "price-search" && <AdvancedPriceSearch/>}
           {section === "tendering" && <TenderingView state={state} canWrite={canWrite && persistent} updateState={updateState}/>}
-          {section === "contacts" && <ContactsView state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
+          {section === "contacts" && <ContactsView directoryActions={directoryActions} state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
           {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} isAdmin={isAdmin && persistent} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
           {section === "settings" && <SettingsView state={state} isAdmin={isAdmin && persistent} tab={settingsTab} setTab={setSettingsTab} updateState={updateState} memberDraft={memberDraft} setMemberDraft={setMemberDraft} uploadLogo={uploadLogo} uploadBanner={uploadBanner}/>}
         </main>
@@ -1074,7 +1094,7 @@ export default function CRMWorkspace() {
 
       {/* Shared datalists backed by live SharePoint Customers & Contacts */}
       <datalist id="crm-customers-list">
-        {Array.from(new Set([...state.customers.map(c => c.name), ...(state.manualContacts ?? []).map(c => c.company)])).map(name => <option key={name} value={name}/> )}
+        {Array.from(new Set([...state.customers.map(c => c.name), ...(state.manualContacts ?? []).map(c => c.company).filter(Boolean)])).map(name => <option key={name} value={name}/> )}
       </datalist>
       <datalist id="crm-contacts-list">
         {state.customers.flatMap(customer => customer.contacts.map((contact, idx) => <option key={`${customer.id}-${idx}`} value={contact.name}>{customer.name}</option>))}
@@ -1119,7 +1139,7 @@ export default function CRMWorkspace() {
       )}
 
       {createQuoteOpen && (
-        <Modal title="Create quotation" description="Link the quote to an opportunity, SharePoint customer, and contact." onClose={() => setCreateQuoteOpen(false)} wide>
+        <Modal title="Create quotation" description="Link the quote to an opportunity, customer, and contact." onClose={() => setCreateQuoteOpen(false)} wide>
           <form onSubmit={saveQuotation} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="From opportunity">
@@ -1145,7 +1165,7 @@ export default function CRMWorkspace() {
                 </select>
               </Field>
               <Field label="Customer / company">
-                <input required list="crm-customers-list" className={inputClass} placeholder="Select SharePoint customer or type name" value={quoteDraft.customer} onChange={e => {
+                <input required list="crm-customers-list" className={inputClass} placeholder="Select a customer or type name" value={quoteDraft.customer} onChange={e => {
                   const name = e.target.value;
                   const record = findCustomerRecord(name);
                   const primary = record?.contacts[0];
@@ -1156,13 +1176,13 @@ export default function CRMWorkspace() {
                     contact: primary?.name ?? "",
                     contactEmail: primary?.email ?? "",
                     contactPhone: primary?.phone ?? "",
-                    billTo: addr || (record ? name : current.billTo),
-                    shipTo: addr || (record ? name : current.shipTo),
+                    billTo: record?.billTo || addr || (record ? name : current.billTo),
+                    shipTo: record?.shipTo || addr || (record ? name : current.shipTo),
                   }));
                 }}/>
               </Field>
               <QuoteContactFields key={quoteDraft.customer} state={state} value={quoteDraft} disabled={!canWrite || !persistent}
-                onChange={fields => setQuoteDraft(current => ({ ...current, ...fields }))} onSave={saveContact}/>
+                onChange={fields => setQuoteDraft(current => ({ ...current, ...fields }))} actions={directoryActions()}/>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Bill to"><textarea className={textAreaClass} value={quoteDraft.billTo} onChange={e => setQuoteDraft({ ...quoteDraft, billTo: e.target.value })}/></Field>
@@ -1182,6 +1202,9 @@ export default function CRMWorkspace() {
           </form>
         </Modal>
       )}
+      {directory && <DirectoryForm kind={directory.kind} state={state} forQuote={!!activeDocument}
+        initialCompany={directory.kind === "contact" && activeDocument && activeDocument.customer !== "To Be Selected" ? activeDocument.customer : ""}
+        onClose={() => setDirectory(null)} onSave={saveDirectory}/>}
 
       {catalogOpen && selectedQuote && <CatalogPicker products={state.products} onClose={() => setCatalogOpen(false)} onAdd={products => addCatalogItems(selectedQuote, products)}/>}
       {timelineOpen && selectedQuote && <Modal title="Log activity" description={`Add to ${selectedQuote.number}'s timeline.`} onClose={() => setTimelineOpen(false)}><form onSubmit={event => addTimelineEntry(event, selectedQuote)} className="space-y-4"><Field label="Activity type"><select className={selectClass} value={activityDraft.kind} onChange={e => setActivityDraft({ ...activityDraft, kind: e.target.value as ActivityKind })}><option value="note">Note</option><option value="email">Email</option><option value="phone">Phone call</option><option value="message">Message</option></select></Field><Field label="Title"><input className={inputClass} required value={activityDraft.title} onChange={e => setActivityDraft({ ...activityDraft, title: e.target.value })} placeholder="What happened?"/></Field><Field label="Details"><textarea className={textAreaClass} value={activityDraft.body} onChange={e => setActivityDraft({ ...activityDraft, body: e.target.value })} placeholder="Add context for your team…"/></Field><Field label="Link (optional)"><input type="url" className={inputClass} value={activityDraft.url} onChange={e => setActivityDraft({ ...activityDraft, url: e.target.value })} placeholder="https://…"/></Field><div className="flex justify-end"><button className="h-9 rounded-lg bg-[#183561] px-4 text-[12px] font-medium text-white hover:bg-[#0f4ba3]">Add to timeline</button></div></form></Modal>}
@@ -1261,7 +1284,7 @@ const quoteFilterFields: { value: QuoteFilterField; label: string }[] = [
   { value: "validUntil", label: "Valid until" }, { value: "owner", label: "Sales contact" },
   { value: "clientReference", label: "Client reference" }, { value: "total", label: "Total" }
 ];
-function QuotationsView({ state, canWrite, onCreate, onOpen, onDelete, userEmail }: { state: WorkspaceState; canWrite: boolean; onCreate: () => void; onOpen: (quote: Quotation) => void; onDelete: (ids: string[]) => void; userEmail: string }) {
+function QuotationsView({ directoryActions, state, canWrite, onCreate, onOpen, onDelete, userEmail }: { directoryActions: ReactNode; state: WorkspaceState; canWrite: boolean; onCreate: () => void; onOpen: (quote: Quotation) => void; onDelete: (ids: string[]) => void; userEmail: string }) {
   const [status, setStatus] = useState("All statuses");
   const [field, setField] = useState<QuoteFilterField>("number");
   const [query, setQuery] = useState("");
@@ -1286,7 +1309,7 @@ function QuotationsView({ state, canWrite, onCreate, onOpen, onDelete, userEmail
     if (!ids.length || !window.confirm("Delete " + ids.length + " quotation(s)? This cannot be undone.")) return;
     onDelete(ids); setSelected(current => current.filter(id => !ids.includes(id)));
   };
-  return <><SectionHeader eyebrow="CUSTOMER DOCUMENTS" title="Quotations" description="Prepare, review, and send customer-ready pricing, purchase orders, and delivery notes." actions={<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>Create quotation</ActionButton>}/>
+  return <><SectionHeader eyebrow="CUSTOMER DOCUMENTS" title="Quotations" description="Prepare, review, and send customer-ready pricing, purchase orders, and delivery notes." actions={<div className="flex flex-wrap gap-2">{directoryActions}<ActionButton icon={Plus} onClick={onCreate} disabled={!canWrite}>Create quotation</ActionButton></div>}/>
     <Card className="mb-4 space-y-3 p-4">
       <div className="grid gap-2 sm:grid-cols-3">
         <Field label="Filter by column"><select className={selectClass} value={field} onChange={e => { setField(e.target.value as QuoteFilterField); setSelected([]); }}>{quoteFilterFields.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
@@ -1330,72 +1353,102 @@ type ManualContact = NonNullable<WorkspaceState["manualContacts"]>[number];
 type ContactFields = { contact: string; contactEmail: string; contactPhone: string };
 const contactKey = (value: string) => value.trim().toLowerCase();
 
-function QuoteContactFields({ state, value, disabled, onChange, onSave }: {
+type DirectoryKind = "customer" | "contact";
+type DirectoryCustomer = WorkspaceState["customers"][number];
+
+function DirectoryForm({ kind, state, initialCompany, forQuote, onClose, onSave }: {
+  kind: DirectoryKind;
+  state: WorkspaceState;
+  initialCompany: string;
+  forQuote: boolean;
+  onClose: () => void;
+  onSave: (customer: DirectoryCustomer | undefined, person: ManualContact | undefined) => void;
+}) {
+  const addingCustomer = kind === "customer";
+  const [company, setCompany] = useState(initialCompany);
+  const [error, setError] = useState("");
+  const existing = state.customers.find(c => contactKey(c.name) === contactKey(company));
+  function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    const get = (key: string) => String(data.get(key) ?? "").trim();
+    const name = get("name"), email = get("email"), phone = get("phone"), position = get("position");
+    const customerName = existing?.name || company.trim();
+    if ((addingCustomer || forQuote) && !customerName || contactKey(customerName) === "to be selected") return setError("Enter a customer name.");
+    if (addingCustomer && existing) return setError("This customer already exists. Use Add contact to add another person.");
+    if (!name && (!addingCustomer || email || phone || position)) return setError("Enter the contact’s full name.");
+    const people = [...(existing?.contacts ?? []), ...(state.manualContacts ?? []).filter(c => contactKey(c.company) === contactKey(customerName))];
+    if (name && people.some(c => email && c.email ? contactKey(c.email) === contactKey(email) : contactKey(c.name) === contactKey(name))) {
+      return setError("This contact is already in the directory for this company.");
+    }
+    const person = name ? { id: newId(), name, company: customerName, email, phone, position } : undefined;
+    const customer: DirectoryCustomer | undefined = existing ?? (customerName ? {
+      id: newId(), name: customerName, source: "manual", contacts: [],
+      billTo: get("billTo") || customerName, shipTo: get("shipTo") || get("billTo") || customerName, note: get("note"),
+    } : undefined);
+    onSave(customer, person);
+  }
+  return <Modal title={addingCustomer ? "Add customer" : "Add contact"} onClose={onClose}
+    description={forQuote ? "Save to the CRM and select on this quotation." : "Save directly to the CRM. SharePoint sync keeps manual entries."}>
+    <form onSubmit={save} onChange={() => setError("")} className="space-y-4">
+      <Field label={addingCustomer || forQuote ? "Customer / company *" : "Customer / company (optional)"}>
+        <input autoFocus className={inputClass} list={addingCustomer ? undefined : "crm-customers-list"} required={addingCustomer || forQuote}
+          value={company} onChange={e => setCompany(e.target.value)} placeholder={addingCustomer ? "Enter company name" : "Select or type a new company"}/>
+      </Field>
+      {!addingCustomer && company.trim() && !existing && <p className="text-xs text-muted">This will also create a new customer.</p>}
+      {addingCustomer && <>
+        <Field label="Billing address"><textarea name="billTo" className={textAreaClass}/></Field>
+        <Field label="Shipping address"><textarea name="shipTo" placeholder="Defaults to billing address" className={textAreaClass}/></Field>
+        <Field label="Note"><input name="note" className={inputClass}/></Field>
+      </>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={addingCustomer ? "Contact name (optional)" : "Full name *"}><input className={inputClass} name="name" required={!addingCustomer}/></Field>
+        <Field label="Job title"><input className={inputClass} name="position"/></Field>
+        <Field label="Email"><input type="email" className={inputClass} name="email"/></Field>
+        <Field label="Phone"><input type="tel" className={inputClass} name="phone"/></Field>
+      </div>
+      {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
+      <div className="flex justify-end gap-2"><ActionButton variant="secondary" onClick={onClose}>Cancel</ActionButton>
+        <button type="submit" className="rounded-lg bg-[#183561] px-4 py-2 text-xs text-white">Save {kind}</button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+function QuoteContactFields({ state, value, disabled, onChange, actions }: {
   state: WorkspaceState;
   value: Omit<ContactFields, "contactPhone"> & { customer: string; contactPhone?: string };
   disabled: boolean;
   onChange: (fields: ContactFields) => void;
-  onSave: (person: ManualContact) => void;
+  actions: ReactNode;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [position, setPosition] = useState("");
-  const blank = { contact: "", contactEmail: "", contactPhone: "" };
-  const [draft, setDraft] = useState(blank);
-  const fields = adding ? draft : { ...value, contactPhone: value.contactPhone ?? "" };
-  function change(patch: Partial<ContactFields>) {
-    const next = { contact: fields.contact, contactEmail: fields.contactEmail, contactPhone: fields.contactPhone, ...patch };
-    if (adding) setDraft(next);
-    else onChange(next);
-  }
-  const company = value.customer.trim();
+  const fields = { contact: value.contact, contactPhone: value.contactPhone ?? "", contactEmail: value.contactEmail };
   const people = [
-    ...(state.manualContacts ?? []).filter(c => contactKey(c.company) === contactKey(company)),
-    ...(state.customers.find(c => contactKey(c.name) === contactKey(company))?.contacts ?? []),
+    ...(state.manualContacts ?? []).filter(c => contactKey(c.company) === contactKey(value.customer)),
+    ...(state.customers.find(c => contactKey(c.name) === contactKey(value.customer))?.contacts ?? []),
   ];
-  const email = fields.contactEmail?.trim() ?? "";
-  const duplicate = people.some(c => email && c.email
-    ? contactKey(c.email) === contactKey(email)
-    : contactKey(c.name) === contactKey(fields.contact));
-  const valid = company && company !== "To Be Selected" && fields.contact.trim() && (!email || /^[^\s@]+@[^\s@]+$/.test(email));
-  function select(index: string) {
-    const person = index === "" ? undefined : people[Number(index)];
-    onChange({ contact: person?.name ?? "", contactEmail: person?.email ?? "", contactPhone: person?.phone ?? "" });
+  function select(person?: (typeof people)[number], name = "") {
+    onChange({ contact: person?.name ?? name, contactEmail: person?.email ?? "", contactPhone: person?.phone ?? "" });
   }
   return <div className="col-span-full grid gap-3 sm:grid-cols-2">
     <div className="col-span-full flex flex-wrap items-center gap-2">
-      {!adding && people.length > 0 && <select aria-label="Saved contacts" className={selectClass + " max-w-xs"} disabled={disabled} value="" onChange={e => select(e.target.value)}>
+      {actions}
+      {people.length > 0 && <select aria-label="Saved contacts" className={selectClass + " max-w-xs"} disabled={disabled} value="" onChange={e => select(people[Number(e.target.value)])}>
         <option value="" disabled>Select a saved contact</option>
         {people.map((person, i) => <option key={i} value={i}>{person.name} {person.email || person.phone}</option>)}
       </select>}
-      {!adding && <button type="button" disabled={disabled} className="text-xs font-semibold text-blue-700" onClick={() => {
-        setDraft(blank); setPosition(""); setAdding(true);
-      }}>+ Add contact</button>}
-      {adding && <span className="text-xs">New contact for {company || "the customer above"}</span>}
     </div>
-    <Field label="Contact"><input className={inputClass} disabled={disabled} required={adding} value={fields.contact} onChange={e => {
-      const contact = e.target.value;
-      const matches = adding ? [] : people.filter(c => contactKey(c.name) === contactKey(contact));
-      const match = matches.length === 1 ? matches[0] : undefined;
-      change(adding ? { contact } : { contact, contactEmail: match?.email ?? "", contactPhone: match?.phone ?? "" });
+    <Field label="Contact"><input className={inputClass} disabled={disabled} value={fields.contact} onChange={e => {
+      const name = e.target.value;
+      const matches = people.filter(c => contactKey(c.name) === contactKey(name));
+      select(matches.length === 1 ? matches[0] : undefined, name);
     }}/></Field>
-    <Field label="Contact email"><input type="email" className={inputClass} disabled={disabled} value={fields.contactEmail ?? ""} onChange={e => change({ contact: fields.contact, contactEmail: e.target.value })}/></Field>
-    <Field label="Contact phone"><input type="tel" className={inputClass} disabled={disabled} value={fields.contactPhone ?? ""} onChange={e => change({ contact: fields.contact, contactPhone: e.target.value })}/></Field>
-    {adding && <>
-      <Field label="Job title"><input className={inputClass} disabled={disabled} value={position} onChange={e => setPosition(e.target.value)}/></Field>
-      <div className="col-span-full flex flex-wrap items-center gap-3 text-xs">
-        <button type="button" disabled={disabled || !valid || duplicate} className="rounded bg-blue-800 px-3 py-2 text-white disabled:opacity-50" onClick={() => {
-          onSave({ id: newId(), company, name: fields.contact.trim(), email, phone: fields.contactPhone?.trim() ?? "", position: position.trim() });
-          onChange(draft);
-          setAdding(false);
-        }}>Save contact</button>
-        <button type="button" onClick={() => { setAdding(false); }}>Cancel</button>
-        <span>{duplicate ? "Already saved for this company." : "Enter the company and name to save this contact in CRM."}</span>
-      </div>
-    </>}
+    <Field label="Contact email"><input type="email" className={inputClass} disabled={disabled} value={fields.contactEmail} onChange={e => onChange({ ...fields, contactEmail: e.target.value })}/></Field>
+    <Field label="Contact phone"><input type="tel" className={inputClass} disabled={disabled} value={fields.contactPhone} onChange={e => onChange({ ...fields, contactPhone: e.target.value })}/></Field>
   </div>;
 }
 
-function QuotationEditor({ onSaveContact, quote, state, canWrite, onBack, onUpdate, onUploadReference, onRemoveItem, onReturnItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf, onExportItems, onImportItems, onPurchaseOrder, onDeliveryRequest }: { onSaveContact: (person: ManualContact) => void; quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onUploadReference: (file: File) => Promise<void>; onRemoveItem: (id: string) => void; onReturnItem: (id: string, quantity: number) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: (format: "iqd" | "usd" | "technical") => void; onExportItems: () => void; onImportItems: (file: File) => void; onPurchaseOrder: () => void; onDeliveryRequest: () => void }) {
+function QuotationEditor({ directoryActions, quote, state, canWrite, onBack, onUpdate, onUploadReference, onRemoveItem, onReturnItem, onCatalog, onWriteIn, onTimeline, onExportExcel, onExportPdf, onExportItems, onImportItems, onPurchaseOrder, onDeliveryRequest }: { directoryActions: ReactNode; quote: Quotation; state: WorkspaceState; canWrite: boolean; onBack: () => void; onUpdate: (updater: (quote: Quotation) => Quotation) => void; onUploadReference: (file: File) => Promise<void>; onRemoveItem: (id: string) => void; onReturnItem: (id: string, quantity: number) => void; onCatalog: () => void; onWriteIn: () => void; onTimeline: () => void; onExportExcel: () => void; onExportPdf: (format: "iqd" | "usd" | "technical") => void; onExportItems: () => void; onImportItems: (file: File) => void; onPurchaseOrder: () => void; onDeliveryRequest: () => void }) {
   const itemImportRef = useRef<HTMLInputElement>(null);
   const [quoteNumberDraft, setQuoteNumberDraft] = useState(quote.number);
   const [clientReferenceDraft, setClientReferenceDraft] = useState(quote.clientReference ?? "");
@@ -1463,13 +1516,13 @@ function QuotationEditor({ onSaveContact, quote, state, canWrite, onBack, onUpda
                   contact: primary?.name ?? "",
                   contactEmail: primary?.email ?? "",
                   contactPhone: primary?.phone ?? "",
-                  billTo: addr || current.billTo,
-                  shipTo: addr || current.shipTo,
+                  billTo: customer?.billTo || addr || current.billTo,
+                  shipTo: customer?.shipTo || addr || current.shipTo,
                 }));
               }}/>
             </Field>
             <QuoteContactFields key={quote.id + ":" + quote.customer} state={state} value={quote} disabled={!canWrite}
-              onChange={fields => onUpdate(current => ({ ...current, ...fields }))} onSave={onSaveContact}/>
+              onChange={fields => onUpdate(current => ({ ...current, ...fields }))} actions={directoryActions}/>
             <Field label="Bill to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.billTo} onChange={e => onUpdate(current => ({ ...current, billTo: e.target.value }))}/></Field>
             <Field label="Ship to"><textarea disabled={!canWrite} className={textAreaClass} value={quote.shipTo} onChange={e => onUpdate(current => ({ ...current, shipTo: e.target.value }))}/></Field>
           </div>
@@ -1611,7 +1664,7 @@ function ProductsView({ state, canAdmin, onSelect, onCreate }: { state: Workspac
   </>;
 }
 
-function ContactsView({ state, canWrite, persistent, onSynced }: { state: WorkspaceState; canWrite: boolean; persistent: boolean; onSynced: () => Promise<void> }) {
+function ContactsView({ directoryActions, state, canWrite, persistent, onSynced }: { directoryActions: (done: (kind: DirectoryKind) => void) => ReactNode; state: WorkspaceState; canWrite: boolean; persistent: boolean; onSynced: () => Promise<void> }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<"customers" | "contacts">("customers");
   const [syncing, setSyncing] = useState(false);
@@ -1641,14 +1694,15 @@ function ContactsView({ state, canWrite, persistent, onSynced }: { state: Worksp
     }
   };
   return <>
-    <SectionHeader eyebrow="CUSTOMER RELATIONSHIPS" title="Companies & contacts" description="Live SharePoint customer accounts and their contacts." actions={<ActionButton variant="secondary" icon={RefreshCw} disabled={!canWrite || !persistent || syncing} onClick={() => void syncCustomers()}>{syncing ? "Syncing…" : "Sync SharePoint customers"}</ActionButton>}/>
+    <SectionHeader eyebrow="CUSTOMER RELATIONSHIPS" title="Companies & contacts" description="Manage CRM customers, contacts and synced SharePoint records." actions={<div className="flex flex-wrap gap-2">{directoryActions(kind => { setQuery(""); setTab(kind === "customer" ? "customers" : "contacts"); })}<ActionButton variant="secondary" icon={RefreshCw} disabled={!canWrite || !persistent || syncing} onClick={() => void syncCustomers()}>{syncing ? "Syncing…" : "Sync SharePoint customers"}</ActionButton></div>}/>
+    {(!canWrite || !persistent) && <p className="mb-3 text-xs text-amber-800">{!canWrite ? "An editor or administrator account is required to add records." : "CRM storage is unavailable. Saving is disabled."}</p>}
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
         <div className="flex gap-1 rounded-lg bg-[#f2f2f2] p-1"><button onClick={() => setTab("customers")} className={classNames("rounded-md px-3 py-1.5 text-[10px]", tab === "customers" ? "bg-white font-semibold text-[#183561] shadow-sm" : "text-muted")}>Companies <span className="ml-1 text-[9px]">{state.customers.length}</span></button><button onClick={() => setTab("contacts")} className={classNames("rounded-md px-3 py-1.5 text-[10px]", tab === "contacts" ? "bg-white font-semibold text-[#183561] shadow-sm" : "text-muted")}>Contacts <span className="ml-1 text-[9px]">{contactRows.length}</span></button></div>
         <div className="flex h-9 w-full max-w-sm items-center gap-2 rounded-lg border border-line bg-white px-3 text-muted"><Search size={14}/><input className="w-full bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder={tab === "customers" ? "Search companies" : "Search contacts"}/></div>
       </div>
       {syncMessage && <p role="status" className="border-b border-line bg-[#ebfcc4]/50 px-4 py-2.5 text-[10px] font-medium text-[#183561]">{syncMessage}</p>}
-      {tab === "customers" ? <div className="overflow-x-auto"><table className="w-full min-w-[800px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-5">Company</th><th className="px-3">SharePoint ID</th><th className="px-3">Primary contact</th><th className="px-3">Business email</th><th className="px-3">Note</th><th className="px-4">Source</th></tr></thead><tbody className="divide-y divide-line">{customerRows.map(customer => { const contact = customer.contacts[0]; return <tr key={customer.id} className="h-14 hover:bg-[#fafafa]"><td className="px-5 text-[10px] font-semibold text-[#183561]">{customer.name}</td><td className="px-3 font-mono text-[9px] text-muted">{customer.sharePointId || "—"}</td><td className="px-3 text-[10px]">{contact?.name || "—"}{contact?.position && <span className="ml-1 text-[9px] text-muted">· {contact.position}</span>}</td><td className="px-3 text-[10px] text-muted">{contact?.email || "—"}</td><td className="max-w-[220px] truncate px-3 text-[9px] text-muted">{customer.note || "—"}</td><td className="px-4"><StatusPill tone={customer.source === "sharepoint" ? "green" : "gray"}>{customer.source === "sharepoint" ? "SharePoint" : "Manual"}</StatusPill></td></tr>; })}{customerRows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No matching companies. Use Sync SharePoint customers to load the latest directory.</td></tr>}</tbody></table></div>
+      {tab === "customers" ? <div className="overflow-x-auto"><table className="w-full min-w-[800px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-5">Company</th><th className="px-3">SharePoint ID</th><th className="px-3">Primary contact</th><th className="px-3">Business email</th><th className="px-3">Note</th><th className="px-4">Source</th></tr></thead><tbody className="divide-y divide-line">{customerRows.map(customer => { const contact = customer.contacts[0] ?? state.manualContacts?.find(c => contactKey(c.company) === contactKey(customer.name)); return <tr key={customer.id} className="h-14 hover:bg-[#fafafa]"><td className="px-5 text-[10px] font-semibold text-[#183561]">{customer.name}</td><td className="px-3 font-mono text-[9px] text-muted">{customer.sharePointId || "—"}</td><td className="px-3 text-[10px]">{contact?.name || "—"}{contact?.position && <span className="ml-1 text-[9px] text-muted">· {contact.position}</span>}</td><td className="px-3 text-[10px] text-muted">{contact?.email || "—"}</td><td className="max-w-[220px] truncate px-3 text-[9px] text-muted">{customer.note || "—"}</td><td className="px-4"><StatusPill tone={customer.source === "sharepoint" ? "green" : "gray"}>{customer.source === "sharepoint" ? "SharePoint" : "Manual"}</StatusPill></td></tr>; })}{customerRows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No matching companies. Choose Add customer or sync SharePoint.</td></tr>}</tbody></table></div>
       : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead><tr className="h-10 border-b border-line bg-[#f2f2f2]/60 text-[9px] font-semibold text-[#5f6873]"><th className="px-5">Contact</th><th className="px-3">Company</th><th className="px-3">Position</th><th className="px-3">Email</th><th className="px-3">Phone</th><th className="px-4">Related quotations</th></tr></thead><tbody className="divide-y divide-line">{contactRows.map((contact, index) => <tr key={`${contact.email || contact.name}-${contact.company}-${index}`} className="h-14 hover:bg-[#fafafa]"><td className="px-5"><div className="flex items-center gap-2"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#eef2f8] text-[#183561]"><UserRound size={13}/></span><span className="text-[10px] font-medium text-[#183561]">{contact.name || "Unnamed contact"}</span></div></td><td className="px-3 text-[10px]">{contact.company || "—"}</td><td className="px-3 text-[9px] text-muted">{contact.position || "—"}</td><td className="px-3 text-[10px] text-muted">{contact.email || "—"}</td><td className="px-3 text-[10px] text-muted">{contact.phone || "—"}</td><td className="px-4 text-[10px]">{state.quotations.filter(quote => quote.contact === contact.name || (!!contact.email && quote.contactEmail.toLowerCase() === contact.email.toLowerCase())).length}</td></tr>)}{contactRows.length === 0 && <tr><td colSpan={6} className="py-12 text-center text-[11px] text-muted">No contacts found.</td></tr>}</tbody></table></div>}
     </Card>
     <p className="mt-3 text-[9px] leading-4 text-muted">SharePoint sync loads the full customer snapshot through the configured Power Automate flow. Each successful sync replaces SharePoint-sourced records; unmatched email requests are assigned to “To Be Selected.”</p>

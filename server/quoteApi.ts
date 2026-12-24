@@ -36,7 +36,7 @@ const stateInput = z.object({
   products: z.array(z.record(z.string(), z.unknown())).max(5000),
   quotations: z.array(z.record(z.string(), z.unknown())).max(5000),
   manualContacts: z.array(z.object({
-    id: z.string().min(1), company: z.string().trim().min(1), name: z.string().trim().min(1),
+    id: z.string().min(1), company: z.string().trim(), name: z.string().trim().min(1),
     email: z.string(), phone: z.string(), position: z.string(),
   })).max(10000).optional(),
   customers: z.array(z.record(z.string(), z.unknown())).max(10000).optional(),

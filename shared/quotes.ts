@@ -63,7 +63,7 @@ export interface CustomerRecord {
   shipTo: string;
   note?: string;
   contacts: Array<{ id?: string; name: string; email?: string; phone?: string; position?: string }>;
-  source: "sharepoint" | "sample";
+  source: "sharepoint" | "sample" | "manual";
 }
 
 export interface VendorRecord {
