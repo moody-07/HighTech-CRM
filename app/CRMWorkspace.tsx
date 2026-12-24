@@ -1,5 +1,6 @@
 "use client";
 
+import { quotationLayout, cleanAddress, brandLayout } from "./quotationStyle";
 import RdlQuotationDesigner from "./RdlQuotationDesigner";
 import AdvancedPriceSearch from "./AdvancedPriceSearch";
 import TenderingView from "./TenderingView";
@@ -512,8 +513,8 @@ export default function CRMWorkspace() {
       contactEmail: quoteDraft.contactEmail.trim(),
       contactPhone: quoteDraft.contactPhone.trim(),
       paymentTerms: "",
-      billTo: quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
-      shipTo: quoteDraft.shipTo || quoteDraft.billTo || customerAddressDefault(customerName) || customerName,
+      billTo: quoteDraft.billTo.trim(),
+      shipTo: quoteDraft.shipTo.trim(),
       status: "Draft",
       currency: quoteDraft.currency,
       fxRate: Math.max(0.000001, Number(quoteDraft.fxRate) || 1),
@@ -622,9 +623,10 @@ export default function CRMWorkspace() {
     if (fields.showStatus) summary.push(["Status", quote.status]);
     if (fields.showValidUntil) summary.push(["Valid until", quote.validUntil]);
     if (fields.showCurrency) summary.push(["Currency", quote.currency]);
-    const sameBillShip = quote.billTo.trim() !== "" && quote.billTo.trim() === quote.shipTo.trim();
-    if (sameBillShip && (fields.showBillTo || fields.showShipTo)) summary.push(["Customer", quote.billTo]);
-    else { if (fields.showBillTo) summary.push(["Bill To", quote.billTo]); if (fields.showShipTo) summary.push(["Ship To", quote.shipTo]); }
+    const bill = fields.showBillTo ? cleanAddress(quote.billTo, quote.customer) : "";
+    const ship = fields.showShipTo ? cleanAddress(quote.shipTo, quote.customer) : "";
+    if (bill) summary.push([ship === bill ? "Address" : "Bill To", bill]);
+    if (ship && ship !== bill) summary.push(["Ship To", ship]);
     if (fields.showFxRate) summary.push(["Exchange rate · 1 USD", quote.fxRate]);
     if (fields.showCostSubtotal) summary.push(["Cost subtotal", totals.costSubtotal]);
     if (fields.showMarkupAmount) summary.push(["Profit amount", totals.markupAmount]);
@@ -983,7 +985,7 @@ export default function CRMWorkspace() {
   }
 
   return (
-    <div className="mx-auto flex min-h-screen w-full bg-canvas text-ink lg:aspect-video lg:max-w-[max(1280px,177.778dvh)]">
+    <div className="crm-shell mx-auto flex min-h-dvh w-full bg-canvas text-ink">
       <aside className="no-print sticky top-0 z-30 hidden h-dvh w-[clamp(210px,15vw,240px)] shrink-0 overflow-y-auto flex-col border-r border-line bg-white lg:flex">
         <div className="flex h-[66px] items-center gap-3 border-b border-line px-5">
           <img src="/brand/high-tech-symbol.png" alt="High Tech Group" className="h-9 w-9 shrink-0 rounded-lg object-contain"/>
@@ -1048,8 +1050,12 @@ export default function CRMWorkspace() {
       </aside>
 
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-20 flex h-[58px] items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:px-[clamp(14px,1.25vw,24px)]">
-          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-[11px] text-muted">
+        <header className="no-print sticky top-0 z-20 flex min-h-[58px] flex-wrap gap-2 py-2 items-center justify-between border-b border-line bg-white/95 px-4 backdrop-blur md:px-[clamp(14px,1.25vw,24px)]">
+          <select aria-label="Navigate CRM" className="h-10 min-w-0 max-w-[48vw] rounded border border-line px-2 text-sm lg:hidden" value={section} onChange={e => navigate(e.target.value as Section)}>
+            {NAV.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            <option value="integrations">Integrations</option><option value="settings">Settings</option>
+          </select>
+          <nav aria-label="Breadcrumb" className="hidden items-center gap-2 text-[11px] text-muted lg:flex">
             <button type="button" onClick={() => navigate("overview")} className="rounded-sm font-medium hover:text-[#183561] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#183561]" aria-label={`${state.settings.workspaceName} overview`}>{state.settings.workspaceName}</button>
             <ChevronRight size={13} aria-hidden="true"/>
             <button type="button" onClick={() => selectedQuote ? setSelectedQuoteId(null) : selectedOpportunity ? setSelectedOpportunityId(null) : navigate(section)} className="rounded-sm font-semibold text-[#183561] hover:text-[#0f4ba3] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#183561]" aria-current="page" title={selectedQuote ? "Back to quotations" : selectedOpportunity ? "Back to opportunities" : `Open ${sectionLabel}`}>{selectedQuote ? selectedQuote.number : selectedOpportunity ? selectedOpportunity.title : sectionLabel}</button>
@@ -1059,12 +1065,16 @@ export default function CRMWorkspace() {
               <span className={`h-2 w-2 rounded-full ${saveStatus.includes("saved") ? "bg-[#71f05f]" : saveStatus.includes("Loading") ? "bg-[#e8b246]" : "bg-[#d84a4a]"}`}/>
               {saveStatus}
             </div>
-            {pageActions}
+            <div className="hidden lg:block">{pageActions}</div>
             <button type="button" onClick={() => void handleSignOut()} className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-[11px] font-medium text-[#183561] hover:bg-[#f2f2f2] lg:hidden"><LogOut size={13}/>Sign out</button>
           </div>
         </header>
 
         <main className="mx-auto w-full min-w-0 flex-1 p-3 md:p-[clamp(14px,1.25vw,24px)]">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 lg:hidden">
+            <span role="status" className="text-xs text-muted sm:hidden">{saveStatus}</span>
+            <button className="rounded-lg border border-line bg-white px-3 py-2 text-xs" onClick={() => { setPwError(""); setPwSuccess(""); setChangePasswordOpen(true); }}>Password</button>
+          </div>
           {canWrite && persistent && section === "quotations" && selectedQuote && <div className="mb-3 flex justify-end"><ActionButton variant="secondary" icon={Trash2} onClick={() => {
             if (!window.confirm(`Delete quotation ${selectedQuote.number}? This cannot be undone.`)) return;
             updateState(current => ({ ...current, quotations: current.quotations.filter(quote => quote.id !== selectedQuote.id) }));
@@ -1805,17 +1815,11 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
   const [provisionError, setProvisionError] = useState("");
   const [copiedPw, setCopiedPw] = useState(false);
 
+  const activeLayout = quotationLayout(state.settings);
   const applyHighTechQuoteTemplate = () => updateState(current => ({
     ...current,
-    settings: {
-      ...current.settings,
-      quoteLayout: JSON.parse(JSON.stringify(HIGH_TECH_GROUP_QUOTE_LAYOUT)) as QuoteLayoutElement[],
-      quoteAccentColor: "#183561",
-      quoteFontFamily: "Manrope",
-      quoteFontSize: 8.5,
-      quoteDocumentHeading: "CUSTOMER QUOTATION",
-      quoteTechnicalHeading: "TECHNICAL QUOTATION",
-    },
+    settings: current.settings.classicQuotation ? { ...current.settings, quoteLayout: structuredClone(HIGH_TECH_GROUP_QUOTE_LAYOUT), quoteHeaderHeight:15, quoteFooterHeight:10 } :
+      { ...current.settings, brandedQuoteLayout: structuredClone(brandLayout), brandedHeaderHeight:15.85, brandedFooterHeight:5, quotePdfOrientation:"portrait" },
   }));
 
   const applyHighTechDeliveryTemplate = () => updateState(current => ({
@@ -1937,21 +1941,33 @@ function SettingsView({ state, isAdmin, tab, setTab, updateState, memberDraft, s
 
       {docSubTab === "quotation" ? (
         <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]">
-          <div className="xl:col-span-2">
-            <RdlQuotationDesigner
+          <div className="min-w-0 xl:col-span-2">
+            <label className="mb-3 flex flex-wrap items-center gap-3 text-xs font-semibold">Quotation template
+              <select className={selectClass + " max-w-xs"} disabled={!isAdmin} value={state.settings.classicQuotation ? "classic" : "brand"} onChange={e => {
+                const classicQuotation=e.target.value === "classic";
+                updateState(current => ({ ...current, settings: { ...current.settings, classicQuotation } }));
+              }}>
+                <option value="brand">High Tech v1.4 · page 58</option><option value="classic">Previous layout</option>
+              </select>
+            </label>
+            <RdlQuotationDesigner key={state.settings.classicQuotation ? "classic" : "brand"}
               mode="quotation"
-              elements={state.settings.quoteLayout}
+              elements={activeLayout.layout}
               orientation={state.settings.quotePdfOrientation}
-              headerHeight={state.settings.quoteHeaderHeight}
-              footerHeight={state.settings.quoteFooterHeight}
-              onBandHeightsChangeAction={(quoteHeaderHeight, quoteFooterHeight) => updateState(current => ({ ...current, settings: { ...current.settings, quoteHeaderHeight, quoteFooterHeight } }))}
+              headerHeight={activeLayout.header}
+              footerHeight={activeLayout.footer}
+              onBandHeightsChangeAction={(header, footer) => updateState(current => ({ ...current, settings: { ...current.settings, ...(current.settings.classicQuotation ? {quoteHeaderHeight:header, quoteFooterHeight:footer} : {brandedHeaderHeight:header, brandedFooterHeight:footer}) } }))}
               disabled={!isAdmin}
-              onChangeAction={quoteLayout => updateState(current => ({ ...current, settings: { ...current.settings, quoteLayout } }))}
+              onChangeAction={layout => updateState(current => ({ ...current, settings: { ...current.settings, ...(current.settings.classicQuotation ? {quoteLayout:layout} : {brandedQuoteLayout:layout}) } }))}
               onApplyHighTechTemplateAction={applyHighTechQuoteTemplate}
             />
           </div>
           <Card className="space-y-5 p-5">
             <div><h2 className="text-[12px] font-semibold text-[#183561]">Quotation data and document options</h2><p className="mt-1 text-[10px] text-muted">Place and style PDF content in the freeform canvas above. These controls manage document metadata and spreadsheet defaults.</p></div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Supplier address"><input className={inputClass} disabled={!isAdmin} value={state.settings.supplierAddress ?? ""} onChange={e=>{const supplierAddress=e.target.value; updateState(c=>({...c,settings:{...c.settings,supplierAddress}}));}}/></Field>
+              <Field label="Tax / registration number"><input className={inputClass} disabled={!isAdmin} value={state.settings.supplierRegistration ?? ""} onChange={e=>{const supplierRegistration=e.target.value; updateState(c=>({...c,settings:{...c.settings,supplierRegistration}}));}}/></Field>
+            </div>
             <div className="grid gap-3 sm:grid-cols-2"><Field label="PDF page orientation"><select disabled={!isAdmin} className={selectClass} value={state.settings.quotePdfOrientation} onChange={e => updateState(current => ({ ...current, settings: { ...current.settings, quotePdfOrientation: e.target.value as WorkspaceState["settings"]["quotePdfOrientation"] } }))}><option value="auto">Auto-fit columns</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></Field></div>
             <label className="flex items-center gap-2 text-[10px] text-[#3b4754]"><input disabled={!isAdmin} type="checkbox" checked={state.settings.showPaymentDetails} onChange={event => updateState(current => ({ ...current, settings: { ...current.settings, showPaymentDetails: event.target.checked } }))}/>Show payment details and terms in commercial quotations</label>
             <div className="space-y-3 border-t border-line pt-4">

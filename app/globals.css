@@ -133,3 +133,31 @@ input, select, textarea { color: var(--ink); }
   body { background: white !important; }
   .no-print { display: none !important; }
 }
+
+.crm-shell { max-width: max(1440px, 177.778dvh); }
+.crm-shell main :where(.grid > *, .flex > *, input, select, textarea) { min-width: 0; }
+.crm-shell main :where(input, select, textarea) { max-width: 100%; }
+.crm-shell :where(.overflow-x-auto, .overflow-auto) { overscroll-behavior-inline: contain; }
+.crm-canvas { container-type: inline-size; }
+.crm-canvas > .absolute.flex, .crm-canvas button { touch-action: none; }
+.crm-designer aside { min-width: 0; }
+.crm-designer input, .crm-designer select { min-width: 0; max-width: 100%; }
+@media (max-width: 1279px) {
+  .crm-designer > aside:first-child { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr)); gap: 8px; align-items:start; }
+  .crm-designer > aside:last-child { display:grid; gap: 8px; grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width: 767px) {
+  .crm-shell main :is(h1,h2,p,a) { overflow-wrap:anywhere; }
+  .crm-shell main :is(.p-5,.p-6) { padding: 0.875rem; }
+  .crm-shell main :is(.px-5,.px-6), .crm-shell [role=dialog] > * { padding-inline: 0.875rem; }
+  .crm-shell main .flex.items-center.justify-between { flex-wrap: wrap; row-gap:8px; }
+  .crm-shell main :is(.grid,.flex) { max-width:100%; }
+  .crm-shell main table :is(.grid,.flex) { max-width:none; }
+  .crm-shell main .overflow-x-auto { max-width:100%; }
+  .crm-shell [role=dialog] { max-height:92dvh; }
+  .crm-shell :where(button,select) { min-height:36px; }
+  .crm-canvas button { min-height:0; }
+  .crm-shell :is(input,select,textarea):focus { font-size:16px; }
+  .crm-designer label { font-size:12px; }
+  .crm-designer :is(input:not([type=checkbox]),select) { min-height:34px; font-size:12px; }
+}

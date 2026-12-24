@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from "react";
-import { AlignCenter, AlignLeft, AlignRight, ArrowLeft, ArrowRight, Copy, FileText, Image as ImageIcon, Plus, Redo2, Square, Table2, Trash2, Type, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, FileText, Image as ImageIcon, Plus, Redo2, Square, Table2, Trash2, Type, Undo2 } from "lucide-react";
 import {
   groupQuoteLayoutElements,
-  HIGH_TECH_GROUP_DELIVERY_LAYOUT,
-  HIGH_TECH_GROUP_QUOTE_LAYOUT,
   moveQuoteLayoutElements,
   reorderQuoteLayoutColumns,
   quoteTableBorderColor,
@@ -18,6 +16,7 @@ import {
 } from "@shared/quotes";
 
 const QUOTATION_FIELD_OPTIONS = [
+  "Project / RFQ", "Supplier Address", "Supplier Registration", "Sales Representative", "Contact Details", "Delivery Lead Time", "Warranty", "Additional Notes",
   "Quote Number", "Client ref. / RFQ", "QuickBooks quotation no.", "Quote Title", "Customer Name", "Contact", "Contact Email", "Contact Phone", "Payment Terms", "Bill To", "Ship To",
   "Quote Date", "Valid Until", "Delivery Date", "Currency", "Exchange Rate", "USD to IQD Rate", "Subtotal", "Discount Total", "Tax Total", "Grand Total", "Prepared By",
   "Supplier Name", "Supplier Contact Name", "Supplier Contact Phone", "Supplier Contact Email", "Supplier Contact Information",
@@ -291,8 +290,8 @@ export default function RdlQuotationDesigner({
 
   const applyTemplate = () => {
     onApplyHighTechTemplateAction?.();
-    const base = isDelivery ? HIGH_TECH_GROUP_DELIVERY_LAYOUT : HIGH_TECH_GROUP_QUOTE_LAYOUT;
-    commit(JSON.parse(JSON.stringify(base)) as DesignerElement[]);
+    setSelectedIds([]); setActivePage(1);
+
   };
 
   const remove = () => {
@@ -504,7 +503,7 @@ export default function RdlQuotationDesigner({
         <span className="text-[9px] text-muted">{disabled ? "Read only" : "Auto-saved with workspace settings"}</span>
       </div>
     </header>
-    <div className="grid min-h-[650px] xl:grid-cols-[200px_minmax(340px,1fr)_260px]">
+    <div className="crm-designer grid grid-cols-1 min-h-[650px] xl:grid-cols-[200px_minmax(340px,1fr)_260px]">
       <aside className="border-b border-line bg-white p-3 xl:border-b-0 xl:border-r">
         <p className="mb-2 text-[9px] font-semibold uppercase tracking-wide text-muted">Insert object</p>
         <div className="grid grid-cols-2 gap-1.5">
@@ -532,14 +531,14 @@ export default function RdlQuotationDesigner({
         <div className="max-h-48 space-y-1 overflow-auto">{fieldOptions.map(binding => <button key={binding} type="button" disabled={disabled} onClick={() => { const element = makeElement("field", activeZone, elements.length, activePage, mode); element.binding = binding; element.text = binding; commit([...elements, element]); setSelectedIds([element.id]); }} className="block w-full truncate rounded px-2 py-1.5 text-left text-[8px] hover:bg-[#eef2f8]">{isDelivery ? "Doc" : "Quote"} → {binding}</button>)}</div>
         <div className="mt-4 rounded bg-[#f2f2f2] p-2 text-[8px] leading-4 text-muted">Drag on blank canvas to marquee-select objects; hold Shift/Ctrl/Cmd to add to a selection. Drag a selected object to move the selection together. Group selected objects to move as one.</div>
       </aside>
-      <div className="overflow-auto p-4 md:p-6">
-        <div ref={canvasRef} className={`relative mx-auto w-full max-w-[560px] select-none border border-[#c9cacc] bg-white shadow-lg ${pageOrientation === "landscape" ? "aspect-[297/210]" : "aspect-[210/297]"}`} onPointerDown={startCanvasSelection}>
+      <div className="min-w-0 overflow-auto p-2 md:p-4">
+        <div ref={canvasRef} className={`crm-canvas relative mx-auto w-full max-w-[630px] select-none border border-[#c9cacc] bg-white shadow-lg ${pageOrientation === "landscape" ? "aspect-[297/210]" : "aspect-[210/297]"}`} onPointerDown={startCanvasSelection}>
           {zones.map(zone => <div key={zone} className={`pointer-events-none absolute left-0 right-0 border-b border-dashed border-[#c9cacc] ${zone === "header" ? "top-0" : zone === "footer" ? "bottom-0 border-b-0 border-t" : ""}`} style={zone === "header" ? { height: `${headerHeight}%` } : zone === "footer" ? { height: `${footerHeight}%` } : { top: `${headerHeight}%`, height: `${100 - headerHeight - footerHeight}%` }}><span className="absolute left-1 top-0 text-[7px] uppercase tracking-widest text-[#9aa0a6]">{zone}</span></div>)}
           {marqueeRectangle && <div aria-hidden="true" className="pointer-events-none absolute z-30 border border-[#0f4ba3] bg-[#0f4ba3]/10" style={{ left: `${marqueeRectangle.left}%`, top: `${marqueeRectangle.top}%`, width: `${marqueeRectangle.width}%`, height: `${marqueeRectangle.height}%` }}/>}
           {pageElements.map(element => {
             const columns = element.columns ?? [];
             const totalsSwapped = element.columnBindings?.[0] === "value";
-            return <div key={element.id} onPointerDown={event => startMove(event, element)} onClick={event => event.stopPropagation()} className={`absolute flex overflow-hidden ${selectedIds.includes(element.id) ? "z-20 ring-2 ring-[#0f4ba3]" : "z-10 hover:ring-1 hover:ring-[#4a86e8]"}`} style={{ left: `${element.x}%`, top: `${previewY(element)}%`, width: `${element.width}%`, height: `${previewHeight(element)}%`, fontFamily: element.fontFamily, fontSize: `${Math.max(5, element.fontSize)}px`, color: element.color, background: element.background === "transparent" ? "transparent" : element.background, fontWeight: element.bold ? 700 : 400, textAlign: element.align, alignItems: "center", justifyContent: element.align === "right" ? "flex-end" : element.align === "center" ? "center" : "flex-start", whiteSpace: "pre-wrap", border: element.kind === "table" ? element.tableShowOuterBorder === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` : element.kind === "shape" ? "none" : "1px dashed #c9cacc", cursor: disabled ? "default" : "move" }}>
+            return <div key={element.id} onPointerDown={event => startMove(event, element)} onClick={event => event.stopPropagation()} className={`absolute flex overflow-hidden ${selectedIds.includes(element.id) ? "z-20 ring-2 ring-[#0f4ba3]" : "z-10 hover:ring-1 hover:ring-[#4a86e8]"}`} style={{ left: `${element.x}%`, top: `${previewY(element)}%`, width: `${element.width}%`, height: `${previewHeight(element)}%`, fontFamily: element.fontFamily, fontSize: `clamp(5px, ${element.fontSize / (pageOrientation === "landscape" ? 8.42 : 5.95)}cqw, 36px)`, color: element.color, background: element.background === "transparent" ? "transparent" : element.background, fontWeight: element.bold ? 700 : 400, textAlign: element.align, alignItems: element.verticalAlign === "bottom" ? "flex-end" : element.verticalAlign !== "middle" ? "flex-start" : "center", justifyContent: element.align === "right" ? "flex-end" : element.align === "center" ? "center" : "flex-start", whiteSpace: "pre-wrap", border: element.kind === "table" ? element.tableShowOuterBorder === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` : element.kind === "shape" ? "none" : "1px dashed #c9cacc", cursor: disabled ? "default" : "move" }}>
               {element.kind === "image" ? (previewImage(element) ? <img src={previewImage(element)} alt={element.text} className="h-full w-full object-fill"/> : <span className="m-auto text-[8px]">{element.text}</span>)
                 : element.kind === "shape" ? element.shapeType === "line" ? <div className="w-full border-t" style={{ borderColor: element.color }}/> : null
                   : element.kind === "table" ? element.tableType === "totals" ? <div className="flex h-full w-full flex-col overflow-hidden" style={{ color: element.tableTotalsTextColor ?? element.color, fontFamily: element.fontFamily }}>
@@ -560,11 +559,11 @@ export default function RdlQuotationDesigner({
                             {columns.map((column, index) => <span key={`${column}-${index}`} className="truncate px-1 py-0.5 text-[7px]" title={column} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : "1px solid #ffffff55" }}>{column}</span>)}
                           </div>
                           <div className="h-[78%] overflow-hidden" style={{ background: element.tableRowBackground ?? "#ffffff", color: element.color, fontFamily: element.fontFamily }}>
-                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
-                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
+                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ background: element.id === "v14-items" && index % 2 === 0 ? element.tableAlternateRowColor : undefined, borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
+                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.id === "v14-items" ? "#fff" : element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ background: element.id === "v14-items" && index % 2 === 0 ? element.tableAlternateRowColor : undefined, borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
                           </div>
                         </div>
-                    : <span className="w-full truncate px-1">{styledPreview(previewText(element), element)}</span>}
+                    : <span className="w-full whitespace-pre-wrap break-words px-[0.45cqw]">{styledPreview(previewText(element), element)}</span>}
               {selectedIds.length === 1 && selectedIds[0] === element.id && !disabled && <button type="button" aria-label="Resize selected object" onPointerDown={event => startMove(event, element, true)} className="absolute bottom-0 right-0 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-[#183561]"/>}
             </div>;
           })}
@@ -688,11 +687,25 @@ export default function RdlQuotationDesigner({
               <label className="text-[10px] text-muted">Vertical
                 <select disabled={disabled} value={selected.tableVerticalAlign ?? ""} className="mt-1 h-8 w-full rounded border border-line bg-white px-1 text-xs"
                   onChange={e => update(selected.id, { tableVerticalAlign: (e.target.value || undefined) as DesignerElement["tableVerticalAlign"] })}>
-                  <option value="">Default</option><option value="top">Top</option><option value="middle">Middle</option><option value="bottom">Bottom</option>
+                  <option value="">Default</option><option value="top">Top</option><option value="middle">Center</option><option value="bottom">Bottom</option>
                 </select>
               </label>
             </div>
-          </fieldset> : <div className="flex gap-1">{([{ value: "left" as const, Icon: AlignLeft }, { value: "center" as const, Icon: AlignCenter }, { value: "right" as const, Icon: AlignRight }]).map(({ value, Icon }) => <button type="button" key={value} disabled={disabled} onClick={() => update(selected.id, { align: value })} className={`rounded border p-1 ${selected.align === value ? "bg-[#eef2f8]" : ""}`}><Icon size={12}/></button>)}</div>}
+          </fieldset> : (selected.kind === "field" || selected.kind === "text") && <fieldset className="rounded border border-line p-2">
+            <legend className="px-1 text-[10px] font-semibold">Text box alignment</legend>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[10px] text-muted">Horizontal
+                <select className="mt-1 h-8 w-full rounded border border-line bg-white text-xs" disabled={disabled} value={selected.align} onChange={e => update(selected.id, {align:e.target.value as DesignerElement["align"]})}>
+                  <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+                </select>
+              </label>
+              <label className="text-[10px] text-muted">Vertical
+                <select className="mt-1 h-8 w-full rounded border border-line bg-white text-xs" disabled={disabled} value={selected.verticalAlign ?? "top"} onChange={e => update(selected.id, {verticalAlign:e.target.value as DesignerElement["verticalAlign"]})}>
+                  <option value="top">Top</option><option value="middle">Center</option><option value="bottom">Bottom</option>
+                </select>
+              </label>
+            </div>
+          </fieldset>}
           {selected.kind === "image" && <><label className="block text-[8px] text-muted">Image file<input disabled={disabled} type="file" accept="image/png,image/jpeg" onChange={imageUpload} className="mt-1 w-full text-[8px]"/></label><label className="block text-[8px] text-muted">Image URL<input disabled={disabled} value={selected.imageUrl ?? ""} onChange={event => update(selected.id, { imageUrl: event.target.value || undefined, imageDataUrl: undefined })} className="mt-1 h-7 w-full rounded border border-line px-2 text-[8px]" placeholder="/brand/high-tech-group-logo.png"/></label></>}
         </div> : selectedIds.length > 1 ? <p className="text-[9px] leading-4 text-muted">Multiple objects selected. Drag any selected object to move them together, or choose Group to make them move as one in future selections. Use Ungroup to release grouped objects.</p> : <p className="text-[9px] leading-4 text-muted">Select an element to edit its binding, region, page, size, position, typography, color, and table/image styling. Shift-click or Ctrl/Cmd-click to select several objects.</p>}
       </aside>

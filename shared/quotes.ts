@@ -234,6 +234,7 @@ export type QuoteLayoutElement = {
   columns?: string[];
   columnWidths?: number[];
   columnBindings?: string[];
+  verticalAlign?: "top" | "middle" | "bottom";
   tableHorizontalAlign?: "left" | "center" | "right";
   tableVerticalAlign?: "top" | "middle" | "bottom";
   tableHeaderBackground?: string;
@@ -383,6 +384,12 @@ export interface WorkspaceState {
     quoteFooterHeight: number;
     powerBiEmbedUrl: string;
     quoteLayout: QuoteLayoutElement[];
+    classicQuotation?: boolean;
+    brandedQuoteLayout?: QuoteLayoutElement[];
+    brandedHeaderHeight?: number;
+    brandedFooterHeight?: number;
+    supplierAddress?: string;
+    supplierRegistration?: string;
     deliveryLayout: QuoteLayoutElement[];
     quoteNumbering: QuoteNumberingSettings;
     defaultDesign: "Slate" | "Paper" | "Bold";

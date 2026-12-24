@@ -1,3 +1,4 @@
+import { quotationLayout, cleanAddress, flowRecipient } from "./quotationStyle";
 import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
 import {
   areQuotationAddressesSame,
@@ -48,14 +49,15 @@ function drawDocumentNotes(doc: import("jspdf").jsPDF, blocks: { label: string; 
 
 function cellPosition(doc: import("jspdf").jsPDF, element: QuoteLayoutElement, x: number, y: number,
   width: number, height: number, count: number, fallbackY: number, fallbackAlign: QuoteLayoutElement["align"] = "left", padding = 1) {
-  const align = element.tableHorizontalAlign ?? fallbackAlign;
+  const align = element.kind === "table" ? element.tableHorizontalAlign ?? fallbackAlign : element.align;
+  const vertical = element.kind === "table" ? element.tableVerticalAlign : element.verticalAlign;
   const textX = align === "center" ? x + width / 2 : align === "right" ? x + width - padding : x + padding;
   const em = doc.getFontSize() / doc.internal.scaleFactor;
   const blockHeight = em + Math.max(0, count - 1) * em * doc.getLineHeightFactor();
   const slack = Math.max(0, height - blockHeight);
   const inset = Math.min(1, slack / 2);
-  const offset = element.tableVerticalAlign === "bottom" ? slack - inset : element.tableVerticalAlign === "middle" ? slack / 2 : inset;
-  const textY = y + (element.tableVerticalAlign ? offset + em * 0.8 : fallbackY);
+  const offset = vertical === "bottom" ? slack - inset : vertical === "middle" ? slack / 2 : inset;
+  const textY = y + (vertical ? offset + em * 0.8 : fallbackY);
   return { textX, textY, align };
 }
 
@@ -149,6 +151,16 @@ async function fetchDataUrl(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Unable to load document image: ${url}`);
   const blob = await response.blob();
+  if (url.endsWith(".webp") || blob.type === "image/webp") {
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Cannot prepare quotation header");
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return canvas.toDataURL("image/png");
+  }
   return await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -228,7 +240,8 @@ async function loadAssetsIntoPdf(doc: import("jspdf").jsPDF, layout: QuoteLayout
     if (element.kind === "image" && url && !imageCache.has(url)) {
       try {
         imageCache.set(url, await fetchDataUrl(url));
-      } catch {
+      } catch (error) {
+        if (element.id === "v14-banner") throw error;
         /* Keep exporting if an optional image is unavailable. */
       }
     }
@@ -265,7 +278,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const showDiscount = !technical && fields.showDiscount && optionalRows.discount;
   const supplier = resolveSupplierInfo(settings, quote);
 
-  const table = settings.quoteLayout.find(element => element.kind === "table" && element.tableType !== "totals" && element.tableType !== "quoteInfo" && element.tableType !== "terms");
+  const design = quotationLayout(settings);
+  const branded = !settings.classicQuotation;
+  const table = design.layout.find(element => element.kind === "table" && (element.tableType ?? "items") === "items");
   const tableColumns = table?.columns ?? ["Description", "Quantity", "Unit Price", "Amount"];
   const bindingFor = (element: QuoteLayoutElement, index: number, label: string) => element.columnBindings?.[index] ?? inferColumnBinding(label);
 
@@ -307,7 +322,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const layout = settings.quoteLayout;
+  let layout = design.layout;
   const brandColor = settings.quoteAccentColor || "#183561";
   const imageCache = await loadAssetsIntoPdf(doc, layout, settings.quoteLogoDataUrl);
 
@@ -315,12 +330,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const yOf = (value: number) => pageHeight * value / 100;
   const wOf = (value: number) => pageWidth * value / 100;
   const hOf = (value: number) => pageHeight * value / 100;
-  const headerScale = settings.quoteHeaderHeight / 15;
-  const footerScale = settings.quoteFooterHeight / 10;
+  const headerScale = design.header / 15;
+  const footerScale = design.footer / 10;
   const yFor = (element: QuoteLayoutElement) => element.zone === "header"
     ? element.y * headerScale
     : element.zone === "footer"
-      ? 100 - settings.quoteFooterHeight + (element.y - 90) * footerScale
+      ? 100 - design.footer + (element.y - 90) * footerScale
       : element.y;
   const heightFor = (element: QuoteLayoutElement) => element.zone === "header"
     ? element.height * headerScale
@@ -328,17 +343,30 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       ? element.height * footerScale
       : element.height;
 
-  const billTo = quote.billTo?.trim() ?? "";
-  const shipTo = quote.shipTo?.trim() ?? "";
+  const billTo = cleanAddress(quote.billTo, quote.customer);
+  const describe = (key: "warranty" | "availability") => {
+    const values = [...new Set(quote.items.map(item => item[key]?.trim()).filter(Boolean))];
+    return values.length === 1 ? values[0] : "";
+  };
+  const labeled = (name: string, value?: string) => value?.trim() ? name + ": " + value.trim() : "";
+  const shipTo = cleanAddress(quote.shipTo, quote.customer);
   const sameAddress = Boolean(billTo && shipTo && areQuotationAddressesSame(billTo, shipTo));
   const addressText = sameAddress
-    ? `Customer\n${billTo}`
+    ? billTo
     : [billTo ? `Bill To\n${billTo}` : "", shipTo ? `Ship To\n${shipTo}` : ""].filter(Boolean).join("\n\n");
   const formattedToday = new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
 
   const resolveBinding = (name: string, dateFormat?: QuoteLayoutElement["dateFormat"]): string => {
     const key = name.trim().toLowerCase();
     const values: Record<string, string> = {
+      "project / rfq": quote.clientReference?.trim() || (quote.title !== quote.customer ? quote.title : ""),
+      "supplier address": settings.supplierAddress?.trim() ?? "",
+      "supplier registration": labeled("Tax / Reg.",settings.supplierRegistration),
+      "sales representative": [supplier.contactName, supplier.contactEmail, supplier.contactPhone].filter(Boolean).join(" / "),
+      "contact details": [quote.contactEmail?.trim(), quote.contactPhone?.trim()].filter(Boolean).join(" / "),
+      "delivery lead time": labeled("Delivery Lead Time",describe("availability")),
+      "warranty": labeled("Warranty",describe("warranty")),
+      "additional notes": quote.showQuotationNote ? labeled("Additional Notes",quote.quotationNote) : "",
       "quote number": quote.number,
       "quote title": quote.title,
       "customer name": quote.customer,
@@ -348,12 +376,12 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "quickbooks quotation no.": quote.quickbooksQuoteNumber ?? "",
       "quickbooks quote number": quote.quickbooksQuoteNumber ?? "",
       "quickbooks quotation number": quote.quickbooksQuoteNumber ?? "",
-      "contact": quote.contact,
+      "contact": quote.contact?.trim() ?? "",
       "contact email": quote.contactEmail,
       "contact phone": quote.contactPhone ?? "",
       "payment terms": quote.paymentTerms?.trim() ?? "",
-      "bill to": sameAddress ? `Customer\n${billTo}` : billTo ? `Bill To\n${billTo}` : "",
-      "ship to": sameAddress ? "" : shipTo ? `Ship To\n${shipTo}` : "",
+      "bill to": sameAddress ? billTo : labeled("Bill To",billTo),
+      "ship to": sameAddress ? "" : labeled("Ship To",shipTo),
       "customer address": addressText,
       "quote date": formatDocumentDate(quote.createdAt, dateFormat),
       "delivery date": formattedToday,
@@ -408,22 +436,29 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     doc.setTextColor(element.color);
   };
 
+  const fieldText = (e: QuoteLayoutElement) => {
+    const raw = resolveBinding(e.binding, e.dateFormat);
+    return e.id === "v14-attention" ? labeled("Attn.", raw) : e.id === "v14-payment" ? labeled("Payment Terms", raw) : raw;
+  };
+  const measureField = (e: QuoteLayoutElement) => {
+    setTextStyle(e);
+    const lines = doc.splitTextToSize(fieldText(e), Math.max(1, wOf(e.width)-2));
+    return (doc.getFontSize() * doc.getLineHeightFactor() * lines.length / doc.internal.scaleFactor + 1.5) * 100 / pageHeight;
+  };
+  layout = flowRecipient(layout, e => isVisible(e) ? fieldText(e) : "", measureField);
   const drawTextElement = (element: QuoteLayoutElement) => {
     const addressBinding = element.kind === "field" ? element.binding.trim().toLowerCase() : "";
     if (element.kind === "field" && ["client ref. / rfq", "client reference", "rfq"].includes(addressBinding) && !quote.clientReference?.trim()) return;
-    if (sameAddress && addressBinding === "ship to") return;
-    const pairedShipTo = addressBinding === "bill to" && sameAddress
-      ? layout.find(candidate => candidate.kind === "field" && candidate.binding.trim().toLowerCase() === "ship to" && candidate.zone === element.zone && (candidate.pageNumber ?? 1) === (element.pageNumber ?? 1) && Math.abs(candidate.y - element.y) < 2 && candidate.x >= element.x)
-      : undefined;
-    const mergedWidth = pairedShipTo ? pairedShipTo.x + pairedShipTo.width - element.x : element.width;
-    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(mergedWidth), h = hOf(heightFor(element));
+
+    const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
+
+    const text = element.kind === "field" ? fieldText(element) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
+    if (!text?.trim()) return;
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
-    const text = element.kind === "field" ? resolveBinding(element.binding, element.dateFormat) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
-    if (!text) return;
     setTextStyle(element);
     const align = element.align;
     const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
-    drawStyledLines(doc, lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), element, align);
+    drawCell(doc, element, lines, x, y, w, h, Math.min(h, element.fontSize * 0.4), align);
   };
 
   const drawImageOrShape = (element: QuoteLayoutElement) => {
@@ -436,7 +471,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const key = element.imageDataUrl || element.imageUrl || (element.text.toLowerCase().includes("logo") ? settings.quoteLogoDataUrl : "");
     const data = key ? imageCache.get(key) : undefined;
     if (!data) return;
-    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch { /* Ignore unsupported image data. */ }
+    try { doc.addImage(data, data.startsWith("data:image/jpeg") ? "JPEG" : "PNG", x, y, w, h, undefined, "FAST"); } catch (error) { if (element.id === "v14-banner") throw error; /* Ignore unsupported image data. */ }
   };
 
   const headerFooter = layout.filter(element => element.zone !== "body" && element.kind !== "table" && isVisible(element));
@@ -447,10 +482,16 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     });
   };
 
-  const itemValue = (binding: string, item: QuoteItem, index: number) => {
+  const itemValue = (binding: string, item: QuoteItem, index: number, elementBindings: string[]) => {
     if (binding === "number") return String(index + 1).padStart(2, "0");
     if (binding === "partNo") return item.sku || "—";
-    if (binding === "description") return item.description || "—";
+    if (binding === "description") {
+      const supplements: string[] = [];
+      if (branded && item.sku && !item.description?.includes(item.sku) && !elementBindings.includes("partNo")) supplements.push(item.sku);
+      if (branded && item.availability && !describe("availability") && !elementBindings.includes("availability")) supplements.push("Delivery: " + item.availability);
+      if (branded && item.warranty && !describe("warranty") && !elementBindings.includes("warranty")) supplements.push("Warranty: " + item.warranty);
+      return [item.description, supplements.join(" · ")].filter(Boolean).join("\n") || "—";
+    }
     if (binding === "quantity") return String(item.quantity);
     if (binding === "unit") return item.unit?.trim() || "Each";
     if (binding === "unitPrice") return NUMBER(quoteUnitPrice(item, quote.fxRate) * conversionFactor, targetCurrency);
@@ -533,14 +574,14 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const widths = weights.map(weight => wOf(element.width) * Math.max(1, weight) / sum);
     const cells = rows.map(row => bindings.map(binding => binding === "value" ? totalValue(row) :
       element.totalLabels?.[row]?.trim() || ({ costSubtotal: "Cost subtotal", markupAmount: "Profit amount", subtotal: "Subtotal", shipping: "Shipping total", discount: "Discount", tax: "VAT / Tax", grandTotal: `TOTAL (${targetCurrency})` }[row])));
-    return measureRows(element, cells, hOf(element.height) / rows.length, widths);
+    return measureRows(element, cells, hOf(element.height) / (element.id === 'v14-totals' ? 3 : rows.length), widths);
   };
   const totalHeightPercent = (element: QuoteLayoutElement) => totalRowHeights(element).reduce((a, b) => a + b, 0) * 100 / pageHeight;
 
   const totalsTables = layout.filter(element => element.zone === "body" && element.kind === "table" &&
     element.tableType === "totals" && isVisible(element) && visibleTotalRows(element).length > 0);
   const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(yFor));
-  const totalsBottom = footerTop - 1;
+  const totalsBottom = branded ? Math.min(footerTop - 1, 84) : footerTop - 1;
   const totalsHeight = totalsTables.reduce((height, element) => height + totalHeightPercent(element), 0);
   const totalsTop = totalsBottom - totalsHeight;
   let lastItemsPage = 1;
@@ -551,7 +592,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const columns = columnsForPage(element);
     if (!columns.length) return { nextIndex: items.length, nextLine: 0 };
     const height = hOf(element.height);
-    const baseHeight = Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
+    const baseHeight = element.id === "v14-items" ? 10.9 : Math.max(4.2, Math.min(8.2, height / Math.max(1, Math.min(items.length + 1, maxRows + 1))));
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
     const originalWidths = element.columnWidths?.length === originalColumns.length ? element.columnWidths : originalColumns.map(() => 100 / originalColumns.length);
     const rawWidths = columns.map(column => Math.max(1, column.index < 0 ? 12 : originalWidths[column.index] ?? 1));
@@ -568,27 +609,31 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
     doc.setFontSize(fontSize);
     const headerLines = columns.map((column, col) => wrap(column.label, col));
-    const headerHeight = auto ? Math.max(baseHeight, 2 + lineHeight * Math.max(...headerLines.map(lines => lines.length))) : baseHeight;
+    const headerHeight = element.id === "v14-items" ? Math.max(13.2, 2 + lineHeight * Math.max(...headerLines.map(lines=>lines.length))) : auto ? Math.max(baseHeight, 2 + lineHeight * Math.max(...headerLines.map(lines => lines.length))) : baseHeight;
     doc.setFillColor(color === "transparent" ? brandColor : color);
     doc.rect(x, y, width, headerHeight, "F");
     doc.setTextColor(textColor);
     let headerX = x;
     headerLines.forEach((lines, col) => {
-      drawCell(doc, element, lines, headerX, y, widths[col], headerHeight, auto ? baseline : baseHeight * 0.68);
+      drawCell(doc, element, lines, headerX, y, widths[col], headerHeight, auto ? baseline : baseHeight * 0.68, element.id === "v14-items" && columns[col].binding !== "description" ? "center" : "left");
       headerX += widths[col];
     });
     drawTableCellLines(element, x, y, width, headerHeight, widths);
     const drawRow = (item: QuoteItem, itemIndex: number, yPos: number, rowHeight: number, cells: string[][], firstLine: number) => {
-      doc.setFillColor(itemIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
+      doc.setFillColor(element.id !== "v14-items" && itemIndex % 2 === 1 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff");
       doc.rect(x, yPos, width, rowHeight, "F");
       doc.setFont(fontName(element.fontFamily), "normal");
       doc.setFontSize(Math.max(5.2, element.fontSize));
       doc.setTextColor(element.color);
       let cellX = x;
       columns.forEach((column, columnIndex) => {
+        if (element.id === "v14-items" && columnIndex % 2 === 0) {
+          doc.setFillColor(element.tableAlternateRowColor ?? "#F2F2F2");
+          doc.rect(cellX, yPos, widths[columnIndex], rowHeight, "F");
+        }
         const datasheetUrl = technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? item.datasheetUrl : "";
         const lines = cells[columnIndex];
-        const { textX, textY, align } = cellPosition(doc, element, cellX, yPos, widths[columnIndex], rowHeight, datasheetUrl ? 1 : lines.length, baseline);
+        const { textX, textY, align } = cellPosition(doc, element, cellX, yPos, widths[columnIndex], rowHeight, datasheetUrl ? 1 : lines.length, baseline, element.id === "v14-items" && column.binding !== "description" ? "center" : "left");
 
         if (datasheetUrl && firstLine === 0) {
           const linkWidth = Math.min(Math.max(1, widths[columnIndex] - 2), doc.getTextWidth("LINK"));
@@ -613,7 +658,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     while (nextIndex < items.length && nextIndex - startIndex < maxRows) {
       const item = items[nextIndex];
       const cells = columns.map((column, col) => wrap(
-        technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? "LINK" : itemValue(column.binding, item, nextIndex), col));
+        technical && column.binding === "datasheet" && isHttpUrl(item.datasheetUrl ?? "") ? "LINK" : itemValue(column.binding, item, nextIndex, columns.map(c => c.binding)), col));
       const remaining = Math.max(1, ...cells.map(lines => lines.length)) - nextLine;
       let count = remaining;
       let rowHeight = auto ? Math.max(baseHeight, remaining * lineHeight + 2) : baseHeight;
@@ -635,6 +680,18 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       if (count < remaining) { nextLine += count; break; }
       nextIndex++;
       nextLine = 0;
+    }
+    if (element.id === "v14-items" && nextIndex === items.length && startIndex === 0 && !continuation) {
+      while (yPos + baseHeight < Math.min(yOf(71.7), yOf(totalsTop-1), y+height)) {
+        let left=x;
+        widths.forEach((size, i) => {
+          if (i%2===0) { doc.setFillColor(element.tableAlternateRowColor ?? "#F2F2F2"); doc.rect(left,yPos,size,baseHeight,"F"); }
+          left+=size;
+        });
+        drawTableCellLines(element,x,yPos,width,baseHeight,widths);
+        yPos+=baseHeight;
+      }
+      lastRowBottom=yPos;
     }
     if (element.tableShowOuterBorder !== false) drawTableOuterEdges(element, x, y, width, auto || totalsTables.length > 0 ? yPos - y : height);
     return { nextIndex, nextLine };
@@ -788,12 +845,14 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
 
   doc.setProperties({ title: `${quote.number} ${technical ? settings.quoteTechnicalHeading : (settings.quoteDocumentHeading || "Quotation")}`, subject: quote.number });
   const isTermsTable = (element: QuoteLayoutElement) => element.kind === "table" && element.tableType === "terms";
-  const body = layout.filter(element => element.zone === "body" && !isTermsTable(element) && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
+  const closingIds = new Set(["v14-terms","v14-terms-rule","v14-payment","v14-lead","v14-warranty","v14-notes","v14-signature","v14-authorized"]);
+  const closing = layout.filter(e => closingIds.has(e.id) && isVisible(e) && (e.kind !== "field" || fieldText(e).trim()));
+  const body = layout.filter(element => element.zone === "body" && !closingIds.has(element.id) && !isTermsTable(element) && (!element.pageNumber || element.pageNumber === 1) && isVisible(element)).sort((a, b) => a.y - b.y);
   let overflowTable: QuoteLayoutElement | undefined;
   let nextItemIndex = 0;
   const continueTable = (element: QuoteLayoutElement, startIndex: number) => {
     const auto = element.tableAutoRowHeight !== false;
-    const tablePage = { ...element, x: auto ? element.x : 9.5, y: 16, width: auto ? element.width : 82, height: auto ? Math.max(0, footerTop - 1 - 16) : 75 };
+    const tablePage = { ...element, x: auto ? element.x : 9.5, y: Math.max(16,design.header+1.5), width: auto ? element.width : 82, height: auto ? Math.max(0, footerTop - 1 - Math.max(16,design.header+1.5)) : 75 };
     const chunkSize = auto ? quote.items.length : Math.max(1, Math.floor((pageHeight - 68) / 8));
     let index = startIndex, line = 0;
     while (index < quote.items.length) {
@@ -844,7 +903,37 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     drawTotalsTable({ ...element, y: totalsY });
     totalsY += totalHeightPercent(element);
   }
-  if (!technical && quote.showQuotationNote && quote.quotationNote?.trim()) {
+  if (branded && closing.some(e=>e.kind === "field")) {
+    const content = closing.filter(e => e.kind==="field" && !isAuthorizationElement(e) && !isSignatureElement(e));
+    const signature = closing.filter(e => isAuthorizationElement(e) || isSignatureElement(e));
+    let bottom = 89.6;
+    for (const right of [false,true]) {
+      let cursor=89.6;
+      for (const box of content.filter(e => (e.x>=49)===right).sort((a,b)=>a.y-b.y)) {
+        box.y=Math.max(box.y,cursor); box.height=Math.max(box.height,measureField(box));
+        cursor=box.y+box.height+0.25;
+      }
+      bottom=Math.max(bottom,cursor);
+    }
+    for (const e of signature) e.y=Math.max(e.y,bottom+0.6);
+    const end=Math.max(...closing.map(e=>e.y+e.height));
+    const shift=Math.min(0,98-end);
+    if (86+shift < totalsY+0.7 || end>98) {
+      doc.addPage();
+      const top=Math.max(18,design.header+2);
+      if (end-86+top>96) {
+        drawDocumentNotes(doc, closing.filter(e=>e.kind==="field").map(e=>({label:e.binding,text:fieldText(e)})),yOf(top),design.footer);
+      } else {
+        for (const e of closing) {
+          const box={...e,y:e.y-86+top};
+          if (box.kind==="shape") drawImageOrShape(box); else drawTextElement(box);
+        }
+      }
+    } else for (const e of closing) {
+      if (e.kind==="shape") drawImageOrShape(e); else drawTextElement(e);
+    }
+  }
+  if ((!branded || !layout.some(e=>e.id==="v14-notes")) && !technical && quote.showQuotationNote && quote.quotationNote?.trim()) {
     drawDocumentNotes(doc, [{ label: "Quotation note", text: quote.quotationNote }], yOf(totalsY), settings.quoteFooterHeight);
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
@@ -946,7 +1035,7 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
     doc.setTextColor(element.color);
     const align = element.align;
     const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
-    drawStyledLines(doc, lines, align === "right" ? x + w - 1 : align === "center" ? x + w / 2 : x + 1, y + Math.min(h, element.fontSize * 0.4), element, align);
+    drawCell(doc, element, lines, x, y, w, h, Math.min(h, element.fontSize * 0.4), align);
   };
 
   const drawImageOrShape = (element: QuoteLayoutElement) => {
