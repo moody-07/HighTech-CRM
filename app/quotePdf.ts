@@ -344,10 +344,11 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       : element.height;
 
   const billTo = cleanAddress(quote.billTo, quote.customer);
-  const describe = (key: "warranty" | "availability") => {
+  const collectTerm = (key: "warranty" | "availability") => {
     const values = [...new Set(quote.items.map(item => item[key]?.trim()).filter(Boolean))];
-    return values.length === 1 ? values[0] : "";
+    return values.length === 1 && quote.items.every(item => item[key]?.trim()) ? values[0] : "";
   };
+  const common = { warranty: fields.showWarranty ? collectTerm("warranty") : "", availability: fields.showAvailability ? collectTerm("availability") : "" };
   const labeled = (name: string, value?: string) => value?.trim() ? name + ": " + value.trim() : "";
   const shipTo = cleanAddress(quote.shipTo, quote.customer);
   const sameAddress = Boolean(billTo && shipTo && areQuotationAddressesSame(billTo, shipTo));
@@ -364,8 +365,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       "supplier registration": labeled("Tax / Reg.",settings.supplierRegistration),
       "sales representative": [supplier.contactName, supplier.contactEmail, supplier.contactPhone].filter(Boolean).join(" / "),
       "contact details": [quote.contactEmail?.trim(), quote.contactPhone?.trim()].filter(Boolean).join(" / "),
-      "delivery lead time": labeled("Delivery Lead Time",describe("availability")),
-      "warranty": labeled("Warranty",describe("warranty")),
+      "delivery lead time": labeled("Delivery Lead Time",common.availability),
+      "warranty": labeled("Warranty",common.warranty),
       "additional notes": quote.showQuotationNote ? labeled("Additional Notes",quote.quotationNote) : "",
       "quote number": quote.number,
       "quote title": quote.title,
@@ -457,7 +458,11 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
     setTextStyle(element);
     const align = element.align;
-    const lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    let lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    while (element.id.startsWith("v14-") && lines.length * doc.getFontSize() * doc.getLineHeightFactor() / doc.internal.scaleFactor > h && doc.getFontSize() > 6) {
+      doc.setFontSize(doc.getFontSize() - 0.5);
+      lines = doc.splitTextToSize(text, Math.max(1, w - 2));
+    }
     drawCell(doc, element, lines, x, y, w, h, Math.min(h, element.fontSize * 0.4), align);
   };
 
@@ -487,9 +492,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     if (binding === "partNo") return item.sku || "—";
     if (binding === "description") {
       const supplements: string[] = [];
-      if (branded && item.sku && !item.description?.includes(item.sku) && !elementBindings.includes("partNo")) supplements.push(item.sku);
-      if (branded && item.availability && !describe("availability") && !elementBindings.includes("availability")) supplements.push("Delivery: " + item.availability);
-      if (branded && item.warranty && !describe("warranty") && !elementBindings.includes("warranty")) supplements.push("Warranty: " + item.warranty);
+      if (branded && fields.showSku && item.sku && !item.description?.includes(item.sku) && !elementBindings.includes("partNo")) supplements.push(item.sku);
+      if (branded && fields.showAvailability && item.availability && !common.availability && !elementBindings.includes("availability")) supplements.push("Delivery: " + item.availability);
+      if (branded && fields.showWarranty && item.warranty && !common.warranty && !elementBindings.includes("warranty")) supplements.push("Warranty: " + item.warranty);
       return [item.description, supplements.join(" · ")].filter(Boolean).join("\n") || "—";
     }
     if (binding === "quantity") return String(item.quantity);
@@ -663,7 +668,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       let count = remaining;
       let rowHeight = auto ? Math.max(baseHeight, remaining * lineHeight + 2) : baseHeight;
       // Only the final item needs to share a page with the totals block.
-      const pageLimit = totalsTables.length && nextIndex === items.length - 1
+      const pageLimit = (branded || totalsTables.length) && nextIndex === items.length - 1
         ? Math.min(y + height, yOf(totalsTop - 1))
         : y + height;
       const space = pageLimit - yPos;
@@ -917,8 +922,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     }
     for (const e of signature) e.y=Math.max(e.y,bottom+0.6);
     const end=Math.max(...closing.map(e=>e.y+e.height));
-    const shift=Math.min(0,98-end);
-    if (86+shift < totalsY+0.7 || end>98) {
+    if (Math.min(...closing.map(e=>e.y)) < totalsY+0.7 || end>98) {
       doc.addPage();
       const top=Math.max(18,design.header+2);
       if (end-86+top>96) {

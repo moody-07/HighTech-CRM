@@ -51,7 +51,7 @@ export const brandLayout: Box[] = [
   field("payment","Payment Terms",5.7,89.6,43),
   field("lead","Delivery Lead Time",5.7,91.9,43),
   field("warranty","Warranty",49.5,89.6,44.8),
-  field("notes","Additional Notes",49.5,91.9,44.8,{conditional:"commercial"}),
+  field("notes","Additional Notes",49.5,91.9,44.8,2,{conditional:"commercial"}),
   field("authorized","Authorized Person",5.7,95.5,43),
   field("signature","Signature",49.5,95.5,44.8),
 ];
@@ -89,7 +89,7 @@ export function flowRecipient(boxes: Box[], value: (b:Box) => string, measure: (
     for (const b of present) {
       if (!inline) { b.x=left; b.width=right-left; b.y=bottom; }
       else b.y=y;
-      b.height=measure(b);
+      b.height=b.verticalAlign ? Math.max(b.height,measure(b)) : measure(b);
       bottom=Math.max(bottom,b.y+b.height);
     }
     const contacts = fields.filter(b=>["contact","contact email","contact phone","contact details"].includes(key(b))

@@ -419,7 +419,7 @@ export default function CRMWorkspace() {
     const same = customer && activeDocument && contactKey(customer.name) === contactKey(activeDocument.customer);
     const patch = customer && activeDocument ? {
       customer: customer.name, contact: person?.name ?? "", contactEmail: person?.email ?? "", contactPhone: person?.phone ?? "",
-      ...(!same ? { billTo: customer.billTo || customer.name, shipTo: customer.shipTo || customer.name } : {}),
+      ...(!same ? { billTo: customer.billTo || "", shipTo: customer.shipTo || "" } : {}),
     } : null;
     updateState(current => ({
       ...current,
@@ -436,7 +436,7 @@ export default function CRMWorkspace() {
   const customerAddressDefault = (name: string) => {
     const match = findCustomerRecord(name);
     if (!match) return "";
-    return [match.name, match.note].filter(Boolean).join("\n");
+    return match.billTo || "";
   };
 
   const uploadReference = async (entityType: "quote" | "opportunity", entityId: string, file: File): Promise<void> => {
@@ -570,8 +570,8 @@ export default function CRMWorkspace() {
       contact: opportunity.contact || primaryContact?.name || "",
       contactEmail: opportunity.contactEmail || primaryContact?.email || "",
       contactPhone: primaryContact?.phone || "",
-      billTo: address || opportunity.company || "",
-      shipTo: address || opportunity.company || "",
+      billTo: customerRecord?.billTo ?? address,
+      shipTo: customerRecord?.shipTo ?? address,
     }));
     setCreateQuoteOpen(true);
   };
@@ -580,7 +580,7 @@ export default function CRMWorkspace() {
     const opportunity = state.opportunities.find(item => !["Won", "Lost"].includes(item.stage));
     const fallbackCustomer = state.customers[0];
     const customerName = opportunity?.company || fallbackCustomer?.name || "";
-    const customerRecord = findCustomerRecord(customerName) ?? fallbackCustomer;
+    const customerRecord = findCustomerRecord(customerName);
     const primaryContact = customerRecord?.contacts[0];
     const address = customerAddressDefault(customerName);
     setQuoteDraft(current => ({
@@ -590,8 +590,8 @@ export default function CRMWorkspace() {
       contact: opportunity?.contact || primaryContact?.name || "",
       contactEmail: opportunity?.contactEmail || primaryContact?.email || "",
       contactPhone: primaryContact?.phone || "",
-      billTo: address || customerName,
-      shipTo: address || customerName,
+      billTo: customerRecord?.billTo ?? address,
+      shipTo: customerRecord?.shipTo ?? address,
     }));
     setCreateQuoteOpen(true);
   };
@@ -1166,8 +1166,8 @@ export default function CRMWorkspace() {
                     contact: opportunity?.contact || primaryContact?.name || "",
                     contactEmail: opportunity?.contactEmail || primaryContact?.email || "",
                     contactPhone: primaryContact?.phone || "",
-                    billTo: addr || customerName || current.billTo,
-                    shipTo: addr || customerName || current.shipTo,
+                    billTo: record?.billTo ?? addr,
+                    shipTo: record?.shipTo ?? addr,
                   }));
                 }}>
                   <option value="">Create without linking</option>
@@ -1186,8 +1186,8 @@ export default function CRMWorkspace() {
                     contact: primary?.name ?? "",
                     contactEmail: primary?.email ?? "",
                     contactPhone: primary?.phone ?? "",
-                    billTo: record?.billTo || addr || (record ? name : current.billTo),
-                    shipTo: record?.shipTo || addr || (record ? name : current.shipTo),
+                    billTo: record?.billTo ?? addr,
+                    shipTo: record?.shipTo ?? addr,
                   }));
                 }}/>
               </Field>
@@ -1394,7 +1394,7 @@ function DirectoryForm({ kind, state, initialCompany, forQuote, onClose, onSave 
     const person = name ? { id: newId(), name, company: customerName, email, phone, position } : undefined;
     const customer: DirectoryCustomer | undefined = existing ?? (customerName ? {
       id: newId(), name: customerName, source: "manual", contacts: [],
-      billTo: get("billTo") || customerName, shipTo: get("shipTo") || get("billTo") || customerName, note: get("note"),
+      billTo: get("billTo"), shipTo: get("shipTo"), note: get("note"),
     } : undefined);
     onSave(customer, person);
   }
@@ -1408,7 +1408,7 @@ function DirectoryForm({ kind, state, initialCompany, forQuote, onClose, onSave 
       {!addingCustomer && company.trim() && !existing && <p className="text-xs text-muted">This will also create a new customer.</p>}
       {addingCustomer && <>
         <Field label="Billing address"><textarea name="billTo" className={textAreaClass}/></Field>
-        <Field label="Shipping address"><textarea name="shipTo" placeholder="Defaults to billing address" className={textAreaClass}/></Field>
+        <Field label="Shipping address"><textarea name="shipTo" placeholder="Optional" className={textAreaClass}/></Field>
         <Field label="Note"><input name="note" className={inputClass}/></Field>
       </>}
       <div className="grid gap-3 sm:grid-cols-2">
@@ -1521,15 +1521,15 @@ function QuotationEditor({ directoryActions, quote, state, canWrite, onBack, onU
                 const name = e.target.value;
                 const customer = findCustomer(name);
                 const primary = customer?.contacts[0];
-                const addr = customer ? [customer.name, customer.note].filter(Boolean).join("\n") : "";
+                const addr = "";
                 onUpdate(current => ({
                   ...current,
                   customer: name,
                   contact: primary?.name ?? "",
                   contactEmail: primary?.email ?? "",
                   contactPhone: primary?.phone ?? "",
-                  billTo: customer?.billTo || addr || current.billTo,
-                  shipTo: customer?.shipTo || addr || current.shipTo,
+                  billTo: customer?.billTo ?? addr,
+                  shipTo: customer?.shipTo ?? addr,
                 }));
               }}/>
             </Field>
