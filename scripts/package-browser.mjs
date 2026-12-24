@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { writeFileSync, cpSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 
@@ -17,4 +17,5 @@ for(const name of ["@sparticuz/chromium","modern-tar","playwright-core"]){
   }
   cpSync(src,join(modules,name),{recursive:true,force:true});
 }
-if(!runtime("@sparticuz/chromium").default || !runtime("playwright-core").chromium) throw new Error("Browser packaging failed");
+writeFileSync(join(folder,"entry.cjs"),'module.exports = () => import("@sparticuz/chromium");');
+if(!(await runtime("./entry.cjs")()).default || !runtime("playwright-core").chromium) throw new Error("Browser packaging failed");

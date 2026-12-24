@@ -1,3 +1,3 @@
 export default {
-  outputFileTracingIncludes: { "/api/tender-check": ["./.tender-runtime/node_modules/**/*"] }
+  outputFileTracingIncludes: { "/api/tender-check": ["./.tender-runtime/entry.cjs","./.tender-runtime/node_modules/**/*"] }
 };
