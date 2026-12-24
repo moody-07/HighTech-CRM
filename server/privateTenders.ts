@@ -78,12 +78,26 @@ export async function scan(state: WorkspaceState):Promise<Report[]> {
     return false;
   });
   if (!pending.length) return reports;
+  let stage="browser modules";
+  try {
   const {default:chromium}=await import("@sparticuz/chromium");
   const {chromium:engine}=await import("playwright-core");
-  const browser=await engine.launch({executablePath:await chromium.executablePath(),args:chromium.args,headless:true});
+  stage="browser files";
+  const executablePath=await chromium.executablePath();
+  stage="browser startup";
+  const browser=await engine.launch({executablePath,args:chromium.args,headless:true});
+  stage="portal context";
   try {
-    for (const source of pending) reports.push(await inspect(browser,source,accounts[source[0]]));
-  } finally {await browser.close();}
+    for (const source of pending) {
+      try { reports.push(await inspect(browser,source,accounts[source[0]])); }
+      catch { reports.push({source,result:"Browser context unavailable"}); }
+    }
+  } finally {await browser.close().catch(()=>{});}
+  } catch (error) {
+    const errorType = String(error).match(/(?:MODULE_NOT_FOUND|ENOENT|EACCES|ENOSPC|Cannot find module|Cannot find package|does not exist|error while loading shared libraries|lib[\w.-]+\.so\.?\d*|Executable doesn't exist|not a function|timed out|spawn|ERR_REQUIRE_ESM)/i)?.[0] || "unavailable";
+    console.error("[Tender check]",stage,errorType);
+    for (const source of pending) if(!reports.some(r=>r.source===source)) reports.push({source,result:"Check failed during "+stage});
+  }
   return reports;
 }
 

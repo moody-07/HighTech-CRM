@@ -32,7 +32,8 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
     setBusy(true);
     try {
       const res=await fetch("/api/tender-check",{method:"POST",headers:{"X-CRM-Action":"review"}});
-      setMessage(res.ok?"Review complete. Reload the CRM to see saved results.":res.status===429?"A check has already started. Try later.":"Check failed. Review portal access and server configuration.");
+      const status=await res.json().catch(()=>({}));
+      setMessage(res.ok?"Review complete. Reload the CRM to see saved results.":res.status===429?"A check has already started. Try later.":status.reason || "Check failed ("+res.status+").");
     } catch { setMessage("Could not reach the checker."); }
     finally {setBusy(false);}
   }
@@ -145,6 +146,6 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
         {canWrite && <button className="rounded border border-line px-2 py-1 text-xs" onClick={() => updateState(current => ({ ...current, tenderPortals: current.tenderPortals.map(p => p.id === portal.id ? { ...p, lastCheckedAt: new Date().toISOString() } : p) }))}>Mark checked</button>}
       </div>)}</div>
     </div>}
-    <p className="text-xs text-muted">Portal reviews are recorded manually. The CRM does not sign in to portals or retrieve tenders in the background.</p>
+    <p className="text-xs text-muted">Only configured accounts are checked automatically. Other portals, inbox invitations and verification challenges need manual review.</p>
   </div>;
 }
