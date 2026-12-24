@@ -38,7 +38,7 @@ async function inspect(browser: Browser, source: Source, account: {user:string; 
     const button = page.getByRole("button",{name:/^(?:log ?in|sign ?in|دخول|تسجيل الدخول)$/i});
     if (await login.count()!==1 || await button.count()!==1) return stop("Interactive sign-in required");
     if (challenge.test(await body()) || await page.locator('[id*="captcha" i]:visible, [src*="captcha" i]:visible').count()) return stop("Verification required");
-    if (await password.evaluate(el => el.closest("form")?.method === "get")) return stop("Review sign-in form");
+    if (await password.evaluate(el => el.closest("form")?.method === "get" && !!el.getAttribute("name"))) return stop("Review sign-in form");
     submitted=true;
     await login.fill(account.user);
     await password.fill(account.password);
@@ -106,7 +106,14 @@ export function mergeReports(state: WorkspaceState,reports:Report[],now:string) 
   const tenders:TenderRecord[]=[...(state.tenders??[])];
   for(const {source:[key,name,url],result,matches,pause} of reports) {
     const id="daily-"+key;
-    const index=portals.findIndex(p=>p.id===id);
+    let index=portals.findIndex(p=>p.id===id);
+    if (index<0) {
+      index=portals.findIndex(p=>p.url?.replace(/\/$/,"")===url.replace(/\/$/,""));
+      if (index>=0) {
+        const previousId=portals[index].id;
+        tenders.forEach((t,i)=>{if(t.portalId===previousId)tenders[i]={...t,portalId:id};});
+      }
+    }
     const portal:TenderPortal={...portals[index],id,name,url,lastAttempt:now,checkResult:result,paused:!!pause};
     if (matches) portal.lastCheckedAt=now;
     if (index<0) portals.push(portal); else portals[index]=portal;

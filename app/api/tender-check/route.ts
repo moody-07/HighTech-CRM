@@ -21,8 +21,9 @@ export async function GET(req:Request) {
 export async function POST(req:Request) {
   if (!process.env.CRON_SECRET) return reply(503,"Scheduler configuration missing");
   if (req.headers.get("x-crm-action")!=="review" || req.headers.get("sec-fetch-site")!=="same-origin" || !req.headers.get("origin") || new URL(req.headers.get("origin")!).host!==req.headers.get("host")) return reply(403,"Use the CRM production domain");
-  const user=await authenticateCrmRequest({path:"/api/tender-check",headers:{cookie:req.headers.get("cookie")??""}} as import("express").Request);
-  if(!user || user.mustChangePassword || !workspaceAccessFor(user,(await loadState()).state).isAdmin) return reply(403,'Sign in again as an administrator');
+  const user=await authenticateCrmRequest({path:"/api/tender-check",headers:Object.fromEntries(req.headers.entries())} as import("express").Request);
+  if(!user || user.mustChangePassword) return reply(401,"Please sign in again");
+  if(!workspaceAccessFor(user,(await loadState()).state).isAdmin) return reply(403,"Administrator access required");
   return run();
 }
 async function run(){
