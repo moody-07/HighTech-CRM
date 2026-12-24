@@ -3,6 +3,9 @@ export interface TenderPortal {
   name: string;
   url: string;
   lastCheckedAt?: string;
+  lastAttempt?: string;
+  checkResult?: string;
+  paused?: boolean;
 }
 
 export interface TenderRecord {
@@ -18,7 +21,7 @@ export interface TenderRecord {
   addedAt: string;
 }
 
-export const TENDER_CHECK_INTERVAL = 2 * 60 * 60 * 1000;
+export const TENDER_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 
 export function tenderStatus(tender: TenderRecord, now = Date.now()) {
   const deadline = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(tender.closesAt) ? tender.closesAt + "T23:59:59" : tender.closesAt);
@@ -52,7 +55,9 @@ export function parsePortalList(content: string): Array<Pick<TenderPortal, "name
     const name = cells[nameIndex]?.trim() ?? "";
     const url = [cells[linkIndex], cells[portalIndex]].map(cell => cell?.trim() ?? "").find(isWebLink) ?? "";
     if (!name || !url || seen.has(url)) return [];
-    seen.add(url);
-    return [{ name, url }];
+    const clean = new URL(url).hostname==="service.ariba.com" ? "https://service.ariba.com/Sourcing.aw/" : url;
+    if (seen.has(clean)) return [];
+    seen.add(clean);
+    return [{ name, url:clean }];
   });
 }

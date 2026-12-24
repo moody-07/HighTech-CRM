@@ -121,7 +121,7 @@ async function getIdentity(req: Request): Promise<ApiIdentity | null> {
   }
 }
 
-async function loadState(): Promise<StoredState> {
+export async function loadState(): Promise<StoredState> {
   const db = await getDb();
   if (!db) return { state: cloneDefaultWorkspaceState(), revision: 0, persistent: false };
   try {
@@ -139,7 +139,7 @@ async function loadState(): Promise<StoredState> {
   }
 }
 
-async function saveState(state: WorkspaceState, expectedRevision: number): Promise<number | null> {
+export async function saveState(state: WorkspaceState, expectedRevision: number): Promise<number | null> {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
   if (expectedRevision === 0) {

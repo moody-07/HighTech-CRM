@@ -361,6 +361,7 @@ export interface WorkspaceState {
   settings: {
     workspaceName: string;
     baseCurrency: CurrencyCode;
+    tenderCheckStarted?: number;
     outlookSubjectKeywords: string[];
     quoteLogoDataUrl: string;
     quoteBannerDataUrl: string;
