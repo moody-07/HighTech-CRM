@@ -26,8 +26,8 @@ const presetKeySchema = z.enum(["b2b_sales", "agency", "fundraising", "recruitin
 
 export const appRouter = router({
   priceSearch: workspaceMemberProcedure
-    .input(z.object({ query: z.string().trim().min(2).max(100) }))
-    .mutation(({ input }) => searchPrices(input.query)),
+    .input(z.object({ query: z.string().trim().min(2).max(100), iraqOnly:z.boolean().optional() }))
+    .mutation(({ input }) => searchPrices(input.query,input.iraqOnly)),
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),

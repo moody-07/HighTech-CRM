@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { stores, AED_PER_USD, convertListingPrice, rankListings, type PriceListing } from "@shared/priceSearch";
+import { comparisonStores, AED_PER_USD, comparisonRows, type PriceListing } from "@shared/priceSearch";
 import { useErbil } from "./useErbil";
 import { estimateDubai } from "@shared/priceSearch";
 const searchCache=new Map<string,{at:number;data:SearchResult}>();
@@ -9,8 +9,6 @@ const searchCache=new Map<string,{at:number;data:SearchResult}>();
 type SearchResult = {
   listings: PriceListing[];
   sources: { name: string; url: string; available: boolean }[];
-  amazonUrl: string;
-  amazonStatus: "not-needed" | "available" | "unavailable";
 };
 
 const format = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -34,42 +32,58 @@ export default function AdvancedPriceSearch() {
   const [searched, setSearched] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [manualAed, setManualAed] = useState("");
-  const [manualPrice, setManualPrice] = useState<number | null>(null);
-  const rate = Number(iqdRate);
-  const validRate = Number.isFinite(rate) && rate > 0;
-  const listings = validRate && result ? rankListings(result.listings, rate) : [];
-
-  async function search(event: FormEvent) {
+  const [manual,setManual]=useState<Record<string,string>>({});
+  const rate=Number(iqdRate);
+  const validRate=Number.isFinite(rate)&&rate>0;
+  const entered:PriceListing[]=comparisonStores.flatMap(store=>{
+    const price=Number(manual[store.name]);
+    return price>0&&Number.isFinite(price)?[{title:searched,manual:true,price,currency:store.currency,source:store.name,url:store.search+encodeURIComponent(searched)}]:[];
+  });
+  const rows=validRate?comparisonRows([...(result?.listings||[]),...entered],rate,costs?.perUnit??null):[];
+  const shops=comparisonStores.map(store=>{
+    const offers=rows.filter(row=>row.item.source===store.name);
+    const best=offers.find(row=>row.item.manual)??offers[0];
+    const source=result?.sources.find(s=>s.name===store.name);
+    return {store,best,offers,source};
+  }).sort((a,b)=>(a.best?.total??Infinity)-(b.best?.total??Infinity));
+  const iraq=shops.find(s=>s.store.region==="Iraq"&&s.best)?.best;
+  async function search(event: FormEvent){
     event.preventDefault();
-    const term = query.trim();
-    if (term.length < 2 || !validRate || loading) return;
-    setLoading(true); setError(""); setResult(null); setManualPrice(null); setManualAed("");
-    try {
-      const key=term.toLowerCase();
+    const term=query.trim();
+    if(term.length<2||!validRate||loading)return;
+    setSearched(term);setLoading(true);setError("");setManual({});
+    setResult({listings:[],sources:[]});
+    await Promise.all(["Iraq","Dubai"].map(async region=>{
+      const local=region==="Iraq";
+      const key=region+":"+term.toLowerCase();
       const cached=searchCache.get(key);
-      if(cached && Date.now()-cached.at<180000){setResult(cached.data);setSearched(term);return;}
-      const response = await fetch("/api/trpc/priceSearch", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ json: { query: term } }),
-      });
-      const payload = await response.json();
-      const data = payload?.result?.data?.json as SearchResult | undefined;
-      if (!response.ok || !data?.sources || !Array.isArray(data.listings)) throw new Error("Search unavailable");
-      if(searchCache.size>=20)searchCache.clear();
-      if(data.listings.length)searchCache.set(key,{data,at:Date.now()});
-      setResult(data); setSearched(term);
-    } catch {
-      setError("Price search could not be completed. Please try again.");
-    } finally {
-      setLoading(false);
-    }
+      let data:SearchResult;
+      try{
+        if(cached&&Date.now()-cached.at<180000)data=cached.data;
+        else{
+          const response=await fetch(local?"/api/trpc/priceSearch":"/api/dubai-prices",{
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify(local?{json:{query:term,iraqOnly:true}}:{query:term}),signal:AbortSignal.timeout(60000)
+          });
+          const payload=await response.json();
+          data=local?payload?.result?.data?.json:payload;
+          if(!response.ok||!Array.isArray(data?.listings)||!Array.isArray(data?.sources))throw new Error();
+          if(searchCache.size>=20)searchCache.clear();
+          if(data.listings.length&&data.sources.every(s=>s.available))searchCache.set(key,{data,at:Date.now()});
+        }
+      }catch{
+        setError(previous=>previous+" "+region+" lookup failed. Check store links or retry.");
+        data={listings:[],sources:comparisonStores.filter(s=>s.region===region).map(s=>({name:s.name,url:s.search+encodeURIComponent(term),available:false}))};
+      }
+      setResult(prev=>({listings:[...(prev?.listings??[]),...data.listings],sources:[...(prev?.sources??[]),...data.sources]}));
+    }));
+    setLoading(false);
   }
 
   return <div className="space-y-5">
     <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
       <h2 className="text-lg font-semibold text-[#183561]">Advanced price search</h2>
-      <p className="mt-1 text-sm text-muted">Compare prices across Iraq and Dubai. Amazon.ae is included in every search.</p>
+      <p className="mt-1 text-sm text-muted">Compare prices across Iraq and Dubai. Search Amazon.ae, Jumbo, Microless and Iraqi sellers together.</p>
       <form onSubmit={search} className="mt-5 flex flex-wrap items-end gap-3">
         <label className="min-w-[200px] flex-1 text-xs font-medium text-[#183561]">
           Product or exact model
@@ -84,7 +98,7 @@ export default function AdvancedPriceSearch() {
       <p className="mt-3 text-xs text-muted">1 USD = {AED_PER_USD} AED · <a className="underline" href="https://pashadollar.com/dollar/erbil" target="_blank" rel="noreferrer">Pasha Dollar · {market.label}</a> {override!==null && market.value && <button className="underline" onClick={()=>setIqdRate(null)}>Use market rate</button>}</p>
       {(["Iraq", "Dubai"] as const).map(region => <div key={region} className="mt-3 flex flex-wrap gap-3 text-xs">
         <strong>{region}</strong>
-        {stores.filter(store => store.region === region).map(store =>
+        {comparisonStores.filter(store => store.region === region).map(store =>
           <a key={store.name} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline"
             href={query.trim() ? store.search + encodeURIComponent(query.trim()) : new URL(store.search).origin}>{store.name}</a>)}
       </div>)}
@@ -102,35 +116,37 @@ export default function AdvancedPriceSearch() {
       </div>
       <div className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-[#183561]" aria-live="polite">{costs?<div className="flex flex-wrap gap-x-5 gap-y-1"><span>Freight ${format(costs.freight)}</span><span>Transfer ${format(costs.fee)}</span><strong>Extra cost ${format(costs.total)} {validRate && " · "+Math.round(costs.total*rate).toLocaleString("en-US")+" IQD"}</strong><span>${format(costs.perUnit)} per unit</span></div>:"Enter shipment size, quantity and transfer fee to calculate delivery."}</div>
     </section>
-    {result && <section className="rounded-xl border border-line bg-white p-5 shadow-sm">
-      <h3 className="font-semibold text-[#183561]">Results for “{searched}”</h3>
-      <div className="mt-2 flex flex-wrap gap-3 text-xs">
-        {result.sources.filter(source => !stores.some(store => store.name === source.name)).map(source => <a key={source.name} href={source.url} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">{source.name}{source.available ? "" : " · unavailable"}</a>)}
-        {result.amazonStatus !== "not-needed" && <a href={result.amazonUrl} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">Amazon UAE{result.amazonStatus === "unavailable" ? " · open search" : ""}</a>}
-      </div>
-      <p className="mt-2 text-xs text-muted">For stores without a matching price, use the links above to search directly.</p>
-      {listings.length > 0 ? <div className="mt-4 overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-line text-xs text-muted"><tr><th className="py-2 pr-3">Product</th><th className="px-3">Source</th><th className="px-3 text-right">AED</th><th className="px-3 text-right">USD</th><th className="px-3 text-right">Delivered USD/unit</th></tr></thead>
-          <tbody>{listings.map((listing, index) => {
-            const converted = convertListingPrice(listing.price, listing.currency, rate);
-            return <tr key={listing.source + listing.url} className="border-b border-line">
-              <td className="py-3 pr-3"><a href={listing.url} target="_blank" rel="noreferrer" className="font-medium text-[#0f4ba3] underline">{listing.title}</a>{index === 0 && <span className="ml-2 rounded bg-[#ebfcc4] px-2 py-1 text-[10px] font-semibold text-[#183561]">Lowest result</span>}</td>
-              <td className="px-3">{listing.source}<span className="block text-xs text-muted">{format(listing.price)} {listing.currency}</span></td>
-              <td className="px-3 text-right tabular-nums">{format(converted.aed)}</td><td className="px-3 text-right tabular-nums">{format(converted.usd)}</td><td className="px-3 text-right">{listing.currency==="AED" && costs?format(converted.usd+costs.perUnit):"N/A"}</td>
+    {result && <section className="min-w-0 rounded-xl border border-line bg-white p-4 shadow-sm">
+      <h3 className="break-words font-semibold text-[#183561]">Unit prices for “{searched}”</h3>
+      <p className="mt-1 text-sm">{!validRate?"Enter a positive IQD rate to compare prices.":costs?"Dubai costs include freight and transfer.":"Base prices only. Enter shipment details above to include Dubai freight and transfer."}</p>
+      <p className="my-2 text-xs text-muted">Lowest match per store. Check the exact variant and stock before ordering. Local delivery excluded. A manual price overrides that store until cleared or you search again.</p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm tabular-nums [&_td]:p-3 [&_th]:p-3">
+          <thead className="bg-[#183561] text-xs text-white"><tr><th>Store / offer</th><th>List price</th>{costs&&<><th>Base USD</th><th>Extra USD</th></>}<th>Unit USD</th><th>Unit IQD</th><th>vs. lowest Iraq (USD)</th><th>Manual price</th></tr></thead>
+          <tbody>{shops.map(({store,source,best,offers})=>{
+            const url=source?.url||store.search+encodeURIComponent(searched);
+            const diff=best&&iraq?best.total-iraq.total:null;
+            const lowest=best&&!loading&&shops[1]?.best&&best.total===shops[0]?.best?.total;
+            return <tr key={store.name} className={"border-b border-line "+(lowest?"bg-emerald-50":"")}>
+              <td className="min-w-[210px] max-w-xs">
+                <a className="font-semibold text-[#0f4ba3] underline" href={url} target="_blank" rel="noreferrer">{store.name}</a> · {store.region}
+                {lowest&&<strong className="block text-xs text-emerald-800">Lowest listed cost</strong>}
+                <div className="mt-1 text-xs">{best ? best.item.manual?"Entered manually":<a className="line-clamp-3 underline" href={best.item.url} target="_blank" rel="noreferrer">{best.item.title}</a>:!validRate?"Rate required":!source&&loading?"Searching…":source?.available?"No matching price":"Lookup unavailable"}</div>
+                {offers.length>1&&<details className="mt-2 text-xs"><summary className="cursor-pointer text-[#0f4ba3]">{offers.length-1} more</summary>
+                  {offers.filter(o=>o!==best).map((o,j)=><a className="mt-2 block underline" key={j} href={o.item.url} target="_blank" rel="noreferrer">{o.item.title} · {format(o.item.price)} {store.currency} · ${format(o.total)}/unit</a>)}
+                </details>}
+              </td>
+              <td className="whitespace-nowrap">{best?format(best.item.price)+" "+store.currency:"–"}</td>
+              {costs&&<td>{best?format(best.usd):"–"}</td>}
+              {costs&&<td>{best&&store.region==="Dubai"?format(best.extra):"–"}</td>}
+              <td className="font-semibold">{best?format(best.total):"–"}</td>
+              <td className="font-semibold">{best?best.iqd.toLocaleString("en-US"):"–"}</td>
+              <td className={diff!==null&&diff<0?"text-emerald-800":""}>{diff===null?"–":(diff>0?"+":"")+format(diff)}</td>
+              <td><label className="text-xs">{store.currency}<input aria-label={store.name+" price in "+store.currency} className="block w-28 rounded border border-line p-2" type="number" step="any" min="0.01" placeholder="Enter price" value={manual[store.name]??""} onChange={e=>setManual({...manual,[store.name]:e.target.value})}/></label></td>
             </tr>;
           })}</tbody>
         </table>
-      </div> : <p className="mt-4 text-sm text-muted">No matching prices were returned. Open the source links to check availability and the exact model.</p>}
-      {result.amazonStatus !== "not-needed" && !listings.some(l=>l.source==="Amazon.ae") && <div className="mt-4 rounded-lg bg-[#f2f2f2] p-3">
-        <p className="text-sm text-[#183561]">If Amazon does not return a price, enter the price shown on its product page.</p>
-        <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); const value = Number(manualAed); if (Number.isFinite(value) && value > 0) setManualPrice(value); }}>
-          <input type="number" min="0.01" step="any" required value={manualAed} onChange={event => setManualAed(event.target.value)} placeholder="Price in AED" className="h-9 rounded border border-line bg-white px-2 text-sm"/>
-          <button className="rounded bg-[#183561] px-3 py-2 text-xs text-white">Convert</button>
-        </form>
-        {manualPrice !== null && <p className="mt-2 text-sm font-medium">{format(manualPrice)} AED · {format(manualPrice / AED_PER_USD)} USD {costs && " · Delivered $"+format(manualPrice/AED_PER_USD+costs.perUnit)+" per unit"}</p>}
-      </div>}
-      <p className="mt-3 text-xs text-muted">Compare model, configuration, stock and delivery fees on the source page before purchasing. Prices reflect the listings returned by the sites.</p>
+      </div>
     </section>}
   </div>;
 }

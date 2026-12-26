@@ -8,7 +8,7 @@ function text(value: string) {
     .replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function matches(title: string, query: string) {
+export function matches(title: string, query: string) {
   const normalized = title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
   return query.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(word => normalized.includes(word));
 }
@@ -16,7 +16,7 @@ function matches(title: string, query: string) {
 export function parseIraqListings(html: string, source: "Kenzam" | "PriceTeq", query: string): PriceListing[] {
   const cards = source === "Kenzam"
     ? html.match(/<article class="card">[\s\S]*?<\/article>/g) ?? []
-    : html.match(/<a class="card-sheen[^"]*"[^>]*href="\/iq\/product\/[^"]+"[\s\S]*?<\/a>/g) ?? [];
+    : html.match(/<a\b[^>]*class="card-sheen[^"]*"[^>]*href="\/iq\/product\/[^"]+"[\s\S]*?<\/a>/g) ?? [];
   const origin = source === "Kenzam" ? "https://www.kenzam.com" : "https://priceteq.com";
   return cards.flatMap(card => {
     const title = text(card.match(/<h3\b[^>]*\btitle="([^"]+)"/)?.[1] ?? card.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/)?.[1] ?? "");
@@ -34,12 +34,14 @@ export function parseAmazonListings(html: string, query: string): PriceListing[]
   const cards = html.split(/(?=<div[^>]*data-component-type="s-search-result")/)
     .filter(card => /^<div[^>]*data-component-type="s-search-result"/.test(card));
   return cards.flatMap(card => {
-    const title = text(card.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/)?.[1] ?? "");
-    const href = card.match(/href="(\/(?:[^"]*?\/)?dp\/[A-Z0-9]{10})(?:[/?"][^"]*)?/)?.[1];
-    const raw = card.match(/<span class="a-offscreen">\s*(?:AED|د\.إ)\s*([\d,]+(?:\.\d+)?)/)?.[1];
-    const price = Number(raw?.replace(/,/g, ""));
-    if (!title || !href || !Number.isFinite(price) || price <= 0 || !matches(title, query)) return [];
-    return [{ title, source: "Amazon.ae" as const, url: "https://www.amazon.ae" + href, price, currency: "AED" as const }];
+    const heading=card.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i);
+    const title=text(heading?.[1] || card.match(/<h2\b[^>]*aria-label="([^"]+)"/i)?.[1] || "");
+    const asin=card.match(/^<div\b[^>]*data-asin="([A-Z0-9]{10})"/i)?.[1] || card.match(/href="\/[^"]*?dp\/([A-Z0-9]{10})\b/i)?.[1];
+    const current=card.match(/<span\b[^>]*class="a-price(?:\s[^"]*)?"[^>]*>[\s\S]{0,220}?class="a-offscreen">([^<]*)/i)?.[1];
+    const raw=(current||card.match(/<span class="a-offscreen">([^<]+)<\/span>/)?.[1]||"").replace(/&nbsp;|&#x200e;|[\u200e\u200f\u00a0]/gi," ");
+    const price=parseAed(raw);
+    if (!title || !asin || !price || !matches(title, query)) return [];
+    return [{ title, source: "Amazon.ae" as const, url: "https://www.amazon.ae/dp/"+asin, price, currency: "AED" as const }];
   });
 }
 
@@ -64,7 +66,7 @@ export function parseStore(html: string, store: typeof stores[number], query: st
     const obj = node as Record<string, unknown>;
     if (obj["@type"] === "Product") {
       for (const item of [obj.offers].flat()) {
-        if (!item || typeof item !== "object") continue;
+        if (!item || typeof item !== "object" || /OutOfStock|Discontinued|SoldOut/i.test(String((item as Record<string,unknown>).availability))) continue;
         const offer = item as Record<string, unknown>;
         add(obj.name, offer.url || obj.url, offer.price ?? offer.lowPrice, offer.priceCurrency);
       }
@@ -86,12 +88,12 @@ export function parseStore(html: string, store: typeof stores[number], query: st
   return Array.from(listings.values());
 }
 
-export async function searchPrices(query: string) {
+export async function searchPrices(query: string, iraqOnly=false) {
   const q = encodeURIComponent(query);
   const sources = [
     { name: "Kenzam" as const, url: "https://www.kenzam.com/search?q=" + q + "&lan=en" },
     { name: "PriceTeq" as const, url: "https://priceteq.com/iq/search?q=" + q },
-    ...stores.map(store => ({ name: store.name, url: store.search + q, store })),
+    ...stores.filter(store=>!iraqOnly||store.region==="Iraq").map(store => ({ name: store.name, url: store.search + q, store })),
   ];
   async function page(url: string) {
     const response = await fetch(url, { signal: AbortSignal.timeout(12000), cache: "no-store" });
@@ -112,4 +114,13 @@ export async function searchPrices(query: string) {
   const amazonUrl = "https://www.amazon.ae/s?k=" + q;
   const amazonStatus = results.find(row=>row.name==="Amazon.ae")?.available ? "available" : "unavailable";
   return { listings: listings.slice(0, 100), sources: results.map(({ name, url, available }) => ({ name, url, available })), amazonUrl, amazonStatus };
+}
+
+export function parseAed(raw:string){
+  const label=raw.replace(/[\u200e\u200f\u00a0]/g," ").trim();
+  if(/(?:\/mo|month|installment|save |off\b|was\s|from\s|[\d.]%)/i.test(label))return null;
+  const amount=label.match(/(?:AED|د\.?\s?إ\.?|Dirhams?)\s*([\d,]+(?:\.\d{1,2})?)(?![\d.])/i)?.[1]
+    ??label.match(/([\d,]+(?:\.\d{1,2})?)\s*(?:AED|د\.?\s?إ\.?)/i)?.[1];
+  const n=Number(amount?.replace(/,/g,""));
+  return Number.isFinite(n)&&n>0?n:null;
 }
