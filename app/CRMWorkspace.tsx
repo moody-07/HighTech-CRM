@@ -192,10 +192,12 @@ export default function CRMWorkspace() {
   const [pwSuccess, setPwSuccess] = useState("");
 
   const lastSavedRef = useRef("");
+  const liveState=useRef(state);
+  liveState.current=state;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const refreshWorkspace = useCallback(async () => {
-    setSaveStatus("Loading workspace…");
+  const refreshWorkspace = useCallback(async (background=false) => {
+    if(!background)setSaveStatus("Loading workspace…");
     try {
       const response = await fetch("/api/crm/state", { cache: "no-store", credentials: "include" });
       if (!response.ok) {
@@ -216,6 +218,7 @@ export default function CRMWorkspace() {
       }
       setAccessError(null);
       const data = await response.json() as ApiEnvelope;
+      if(background && JSON.stringify(liveState.current)!==lastSavedRef.current) return false;
       const normalizedState = normalizeWorkspaceState(data.state);
       setState(normalizedState);
       setRevision(data.revision);
@@ -226,7 +229,9 @@ export default function CRMWorkspace() {
       setUser(data.user);
       lastSavedRef.current = JSON.stringify(normalizedState);
       setSaveStatus(data.persistent ? (data.canWrite ? "All changes saved" : "Read-only access") : "Database setup required");
+      return true;
     } catch {
+      if(background)return false;
       setPersistent(false);
       setCanWrite(false);
       setAccessError("unauthenticated");
@@ -1057,7 +1062,7 @@ export default function CRMWorkspace() {
             : <QuotationsView directoryActions={directoryActions()} state={state} userEmail={user?.email ?? ""} canWrite={canWrite && persistent} onCreate={openNewQuote} onOpen={quote => setSelectedQuoteId(quote.id)} onDelete={ids => updateState(current => ({ ...current, quotations: current.quotations.filter(quote => !ids.includes(quote.id)) }))}/>)}
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
           {section === "price-search" && <AdvancedPriceSearch/>}
-          {section === "tendering" && <TenderingView isAdmin={isAdmin && persistent} state={state} canWrite={canWrite && persistent} updateState={updateState}/>}
+          {section === "tendering" && <TenderingView onRefresh={()=>refreshWorkspace(true)} saved={saveStatus==="All changes saved"} isAdmin={isAdmin && persistent} state={state} canWrite={canWrite && persistent} updateState={updateState}/>}
           {section === "contacts" && <ContactsView directoryActions={directoryActions} state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
           {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} isAdmin={isAdmin && persistent} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
           {section === "settings" && <SettingsView state={state} isAdmin={isAdmin && persistent} tab={settingsTab} setTab={setSettingsTab} updateState={updateState} memberDraft={memberDraft} setMemberDraft={setMemberDraft} uploadLogo={uploadLogo} uploadBanner={uploadBanner}/>}

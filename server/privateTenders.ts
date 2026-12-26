@@ -1,3 +1,4 @@
+import {publicSources,reviewPublic,type Notice} from "./publicTenders";
 import type { Browser, Page } from "playwright-core";
 import { createHash } from "node:crypto";
 import type { WorkspaceState } from "../shared/quotes";
@@ -9,9 +10,9 @@ const sources = [
   ["kpcl","KPCL","https://tenders.kcpl.krd/bpa/en_US/"],
   ["halfaya","PetroChina Halfaya","https://eprocurement.petrochina-hfy.com/CurrentTender.aspx"],
 ] as const;
-type Source = (typeof sources)[number];
-type Report = { source: Source; result: string; matches?: string[]; pause?: boolean };
-const relevant = /\b(?:IT|ICT|telecom\w*|computers?|servers?|laptops?|desktops?|monitors?|printers?|software|licen[sc]\w*|subscriptions?|hardware|data cent(?:er|re)s?|storage|network\w*|switches|routers?|firewall\w*|cyber\s*security|access control|surveillance|cctv|cameras?|UPS|fiber|fibre|wi-?fi|information technolog\w*|Microsoft|Cisco|Dell|Lenovo|HPE|Fortinet|VMware|Oracle|SAP)\b|حاسبات|حواسيب|تقنية المعلومات|شبكات|برمجيات|طابعات|كاميرات|اتصالات|حماية البيانات|امن سيبراني/i;
+type Source = (typeof sources)[number] | (typeof publicSources)[number];
+type Report = { source: Source; result: string; matches?: string[]; notices?:Notice[]; pause?: boolean };
+const relevant = /\b(?:IT|ICT|digital and intelligent|Alfresco|IT infrastructure|data center|printers?|notebooks?|scanners?|Microsoft 365|telecom\w*|computers?|servers?|laptops?|desktops?|monitors?|printers?|software|licen[sc]\w*|subscriptions?|hardware|data cent(?:er|re)s?|storage|network\w*|switches|routers?|firewall\w*|cyber\s*security|access control|surveillance|cctv|cameras?|UPS|fiber|fibre|wi-?fi|information technolog\w*|Microsoft|Cisco|Dell|Lenovo|HPE|Fortinet|VMware|Oracle|SAP)\b|حاسبات|حاسوب|حواسب|انترنت|انظمة معلومات|سيرفر|خوادم|حواسيب|تقنية المعلومات|شبكات|برمجيات|طابعات|كاميرات|اتصالات|حماية البيانات|امن سيبراني/i;
 const challenge = /captcha|verification code|one.time (?:code|password)|two.step verification|authenticator|رمز التحقق/i;
 const listing = /(?:tenders?|invitations?|sourcing events?|RFQs?|RFPs?|bid opportunities|مناقصات|دعوات)/i;
 
@@ -28,11 +29,11 @@ async function inspect(browser: Browser, source: Source, account: {user:string; 
       if (new URL(request.url()).origin !== origin && (request.isNavigationRequest() || request.method()!=="GET" || submitted)) return route.abort();
       return route.continue();
     });
-    await page.goto(source[2], {waitUntil:"domcontentloaded",timeout:22000});
+    await page.goto(source[2], {waitUntil:"domcontentloaded",timeout:35000});
     const body = () => page.locator("body").innerText();
     const password = page.locator('input[type=password]:visible');
     if (await page.getByPlaceholder(/verification code/i).count() || challenge.test(await body())) return stop("Verification required");
-    await password.first().waitFor({state:"visible"});
+    await password.first().waitFor({state:"visible",timeout:20000});
     if (new URL(page.url()).origin!==origin || await password.count()!==1) return stop("Review sign-in page");
     const login = page.locator('input[type=text]:visible,input[type=email]:visible,input:not([type]):visible');
     const button = page.getByRole("button",{name:/^(?:log ?in|sign ?in|دخول|تسجيل الدخول)$/i});
@@ -44,6 +45,7 @@ async function inspect(browser: Browser, source: Source, account: {user:string; 
     await password.fill(account.password);
     await button.click();
     await password.waitFor({state:"hidden",timeout:16000});
+    if (/application is unavailable now/i.test(await body())) return {source,result:"Portal offline. Scheduled to retry tomorrow"};
     await page.waitForLoadState("domcontentloaded");
     if (challenge.test(await body())) return stop("Verification required");
     const signedIn = page.getByText(/sign out|log ?out|تسجيل الخروج/i);
@@ -67,7 +69,7 @@ async function inspect(browser: Browser, source: Source, account: {user:string; 
 
 export async function scan(state: WorkspaceState):Promise<Report[]> {
   const accounts=JSON.parse(process.env.TENDER_ACCOUNTS || "{}");
-  const reports:Report[]=[];
+  const reports:Report[]=await Promise.all(publicSources.map(source=>reviewPublic(source,relevant)));
   const pending=sources.filter(source=>{
     const existing=state.tenderPortals?.find(p=>p.id==="daily-"+source[0]);
     if (existing?.paused) return false;
@@ -107,7 +109,7 @@ export async function scan(state: WorkspaceState):Promise<Report[]> {
 export function mergeReports(state: WorkspaceState,reports:Report[],now:string) {
   const portals:TenderPortal[]=[...(state.tenderPortals??[])];
   const tenders:TenderRecord[]=[...(state.tenders??[])];
-  for(const {source:[key,name,url],result,matches,pause} of reports) {
+  for(const {source:[key,name,url],result,matches,pause,notices} of reports) {
     const id="daily-"+key;
     let index=portals.findIndex(p=>p.id===id);
     if (index<0) {
@@ -120,10 +122,29 @@ export function mergeReports(state: WorkspaceState,reports:Report[],now:string) 
     const portal:TenderPortal={...portals[index],id,name,url,lastAttempt:now,checkResult:result,paused:!!pause};
     if (matches) portal.lastCheckedAt=now;
     if (index<0) portals.push(portal); else portals[index]=portal;
+    let added=0,changed=0;
+    for(const notice of notices??[]){
+      const hash=createHash("sha256").update(id+" "+(notice.reference||notice.title).toLowerCase()).digest("hex");
+      const existing=tenders.findIndex(t=>t.id===hash || (t.portalId===id && !!notice.reference && t.reference===notice.reference));
+      const previous=tenders[existing];
+      if(previous){
+        if(previous.id===hash && notice.closesAt && (previous.closesAt!==notice.closesAt || (notice.closingTime && previous.closingTime!==notice.closingTime))){
+          tenders[existing]={...previous,closesAt:notice.closesAt,closingTime:notice.closingTime,updatedAt:now,url:notice.url,status:previous.status==="Closed"?"Closed":"Active"};
+          changed++;
+        }
+        continue;
+      }
+      const today=new Date(Date.parse(now)+10800000).toISOString().slice(0,10);
+      if(notice.closesAt && notice.closesAt<today)continue;
+      if(tenders.length>=20000)break;
+      tenders.unshift({...notice,id:hash,portalId:id,addedAt:now,status:notice.closesAt?"Active":"Unknown",notes:"Public notice. Confirm eligibility and deadline with the issuer."});
+      added++;
+    }
     for(const title of matches??[]) {
       const hash=createHash("sha256").update(id+" "+title.toLowerCase()).digest("hex");
-      if (!tenders.some(t=>t.id===hash) && tenders.length<20000) tenders.unshift({id:hash,title,portalId:id,url,reference:"",addedAt:now,publishedAt:"",closesAt:"",status:"Unknown",notes:"Private portal match. Confirm status and closing time in the portal."});
+      if (!tenders.some(t=>t.id===hash) && tenders.length<20000) {added++; tenders.unshift({id:hash,title,portalId:id,url,reference:"",addedAt:now,publishedAt:"",closesAt:"",status:"Unknown",notes:"Private portal match. Confirm status and closing time in the portal."});}
     }
+    if(matches) portal.checkResult+=" · "+added+" new · "+changed+" updated";
   }
   return {...state,tenderPortals:portals,tenders};
 }

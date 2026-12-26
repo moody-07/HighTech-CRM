@@ -8,6 +8,8 @@ type Props = {
   state: WorkspaceState;
   canWrite: boolean;
   isAdmin: boolean;
+  saved:boolean;
+  onRefresh:()=>Promise<boolean|undefined>;
   updateState: (updater: (current: WorkspaceState) => WorkspaceState) => void;
 };
 
@@ -18,7 +20,7 @@ const blank = (): TenderRecord => ({
   status: "Unknown", notes: "", addedAt: "",
 });
 
-export default function TenderingView({ state, canWrite, isAdmin, updateState }: Props) {
+export default function TenderingView({ state, canWrite, isAdmin, saved, onRefresh, updateState }: Props) {
   const [tab, setTab] = useState<"tenders" | "portals">("tenders");
   const [filter, setFilter] = useState<"Today" | "Active" | "Expired" | "All">("Today");
   const [draft, setDraft] = useState<TenderRecord | null>(null);
@@ -33,7 +35,13 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
     try {
       const res=await fetch("/api/tender-check",{method:"POST",headers:{"X-CRM-Action":"review"}});
       const status=await res.json().catch(()=>({}));
-      setMessage(res.ok?"Review complete. Reload the CRM to see saved results.":res.status===429?"A check has already started. Try later.":status.reason || "Check failed ("+res.status+").");
+      if(res.ok){
+        const refreshed=await onRefresh();
+        setFilter("Today");setTab("tenders");
+        setMessage(refreshed?"Review finished. See each portal for access status.":"Review finished. Save pending changes before refreshing.");
+        return;
+      }
+      setMessage(res.status===429?"A check has already started. Try later.":status.reason || "Check failed ("+res.status+").");
     } catch { setMessage("Could not reach the checker."); }
     finally {setBusy(false);}
   }
@@ -41,12 +49,12 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(timer); }, []);
   const due = state.tenderPortals.filter(portal => portalCheckDue(portal, now));
   const day = (value: string) => {
-    const date = new Date(value.length === 10 ? value + "T12:00:00" : value);
-    return Number.isNaN(date.getTime()) ? "" : date.toDateString();
+    const date = new Date(value.length === 10 ? value + "T12:00:00+03:00" : value);
+    return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("en-CA",{timeZone:"Asia/Baghdad"});
   };
   const rows = state.tenders.filter(tender => {
     const status = tenderStatus(tender, now);
-    if (filter === "Today") return day(tender.publishedAt || tender.addedAt) === new Date(now).toDateString();
+    if (filter === "Today") return [tender.addedAt,tender.updatedAt,tender.publishedAt].some(d=>d && day(d)===day(new Date(now).toISOString()));
     return filter === "All" || status === filter;
   }).sort((a, b) => (b.publishedAt || b.addedAt).localeCompare(a.publishedAt || a.addedAt));
 
@@ -85,21 +93,22 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
       <p className="mt-3 text-sm text-muted">{due.length} portal{due.length === 1 ? "" : "s"} due for review. Daily portal reviews are scheduled for 08:00 Baghdad time. Confirm potential IT matches and deadlines in the original portal.</p>
     </div>
     <div className="rounded-xl border border-line bg-white p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Private portal checks</h3>
-      {isAdmin && <button className={button} disabled={busy} onClick={check}>{busy?"Checking…":"Check now"}</button>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Daily portal checks</h3>
+      {isAdmin && <button className={button} disabled={busy||!saved} onClick={check}>{busy?"Checking…":"Check now"}</button>}</div>
       {message && <p className="text-sm" role="status">{message}</p>}
       {!state.tenderPortals.some(p=>p.id.startsWith("daily-")) && <p className="text-sm">No automated review recorded yet.</p>}
-      <div className="grid gap-2 sm:grid-cols-2">{state.tenderPortals.filter(p=>p.id.startsWith("daily-")).map(p=>
+      <details className="mt-2"><summary className="cursor-pointer text-sm">Portal results · {state.tenderPortals.filter(p=>p.lastAttempt && p.lastAttempt===p.lastCheckedAt).length} checked · {state.tenderPortals.filter(p=>p.lastAttempt && p.lastAttempt!==p.lastCheckedAt).length} need review</summary>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">{state.tenderPortals.filter(p=>p.id.startsWith("daily-")).map(p=>
         <div key={p.id} className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm">
           <a className="font-semibold text-blue-800 underline" href={isWebLink(p.url)?p.url:undefined} target="_blank" rel="noreferrer">{p.name}</a>
           <p>{p.checkResult}</p>
           {p.lastAttempt && <p className="text-xs text-muted">Last attempt {new Date(p.lastAttempt).toLocaleString()}</p>}
           {p.paused && <p className="text-amber-800">Paused to protect your account. {isAdmin && <button className="underline" onClick={()=>updateState(s=>({...s,tenderPortals:s.tenderPortals.map(row=>row.id===p.id?{...row,paused:false,checkResult:"Retry scheduled"}:row)}))}>Resume after review</button>}</p>}
-        </div>)}</div>
+        </div>)}</div></details>
     </div>
     {tab === "tenders" && <div className="rounded-xl border border-line bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">{(["Today", "Active", "Expired", "All"] as const).map(value => <button key={value} onClick={() => setFilter(value)} className={filter === value ? button : "rounded-lg border border-line px-3 py-2 text-sm"}>{value}</button>)}</div>
+        <div className="flex flex-wrap gap-2">{(["Today", "Active", "Expired", "All"] as const).map(value => <button key={value} onClick={() => setFilter(value)} className={filter === value ? button : "rounded-lg border border-line px-3 py-2 text-sm"}>{value==="Today"?"New or updated today":value}</button>)}</div>
         {canWrite && <button className={button} onClick={() => setDraft(blank())}>Add tender</button>}
       </div>
       {draft && <form onSubmit={saveTender} className="mt-4 grid gap-3 rounded-lg bg-[#f2f2f2] p-4 sm:grid-cols-2">
@@ -117,7 +126,7 @@ export default function TenderingView({ state, canWrite, isAdmin, updateState }:
         <thead className="border-b border-line text-xs text-muted"><tr><th className="py-2">Tender</th><th>Portal</th><th>Published</th><th>Closes</th><th>Status</th><th/></tr></thead>
         <tbody>{rows.map(t => <tr key={t.id} className="border-b border-line">
           <td className="py-3 pr-3 font-medium">{isWebLink(t.url) ? <a href={t.url} target="_blank" rel="noreferrer" className="text-[#0f4ba3] underline">{t.title}</a> : t.title}<span className="block text-xs text-muted">{t.reference}</span></td>
-          <td>{state.tenderPortals.find(p => p.id === t.portalId)?.name || "—"}</td><td>{t.publishedAt || "—"}</td><td>{t.closesAt || "—"}</td>
+          <td>{state.tenderPortals.find(p => p.id === t.portalId)?.name || "—"}</td><td>{t.publishedAt || "—"}</td><td>{t.closesAt || "Unconfirmed"} {t.closingTime && <span className="block text-xs">{t.closingTime} Baghdad</span>}</td>
           <td><span className="rounded bg-[#f2f2f2] px-2 py-1 text-xs">{tenderStatus(t, now)}</span></td>
           <td>{canWrite && <button className="px-2 text-xs text-[#0f4ba3] underline" onClick={() => setDraft(t)}>Edit</button>}</td>
         </tr>)}</tbody>

@@ -16,6 +16,8 @@ export interface TenderRecord {
   url: string;
   publishedAt: string;
   closesAt: string;
+  closingTime?:string;
+  updatedAt?:string;
   status: "Active" | "Upcoming" | "Closed" | "Unknown";
   notes: string;
   addedAt: string;
@@ -24,7 +26,7 @@ export interface TenderRecord {
 export const TENDER_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 
 export function tenderStatus(tender: TenderRecord, now = Date.now()) {
-  const deadline = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(tender.closesAt) ? tender.closesAt + "T23:59:59" : tender.closesAt);
+  const deadline = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(tender.closesAt) ? tender.closesAt + "T" + (tender.closingTime ? tender.closingTime+":00" : "23:59:59") + "+03:00" : tender.closesAt);
   if (Number.isFinite(deadline) && deadline < now) return "Expired";
   const published = Date.parse(tender.publishedAt);
   if (Number.isFinite(published) && published > now) return "Upcoming";
