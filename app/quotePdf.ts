@@ -1,4 +1,4 @@
-import { documentItem, warrantyLine } from "@shared/documentItems";
+import { contentLines, documentItem, warrantyLine } from "@shared/documentItems";
 import { deliveryColumns, deliveryDesign, deliveryTitle, deliveryValues } from "./deliveryStyle";
 import { quotationLayout, cleanAddress, flowRecipient } from "./quotationStyle";
 import { calculateQuoteTotals, quoteCurrencyConversionFactor, quotePdfVisibility, quoteLineTotal, quoteUnitPrice } from "@shared/quoteMath";
@@ -414,6 +414,8 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
 
   const isVisible = (element: QuoteLayoutElement) => {
+    if (element.id==="v14-rfq-label" && !resolveBinding("Project / RFQ").trim()) return false;
+    if (element.id==="v14-expiry-label" && !quote.validUntil?.trim()) return false;
     if (isAuthorizationElement(element)) return Boolean(quote.showAuthorization);
     if (isSignatureElement(element)) return Boolean(quote.showSignature);
     const paymentTermsElement = element.id === "htg-term-payment-label" || element.id === "htg-term-payment" || (element.kind === "field" && element.binding.trim().toLowerCase() === "payment terms");
@@ -442,7 +444,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
 
   const fieldText = (e: QuoteLayoutElement) => {
-    const raw = resolveBinding(e.binding, e.dateFormat);
+    const raw = contentLines(resolveBinding(e.binding, e.dateFormat));
     return e.id === "v14-attention" ? labeled("Attn.", raw) : e.id === "v14-payment" ? labeled("Payment Terms", raw) : raw;
   };
   const measureField = (e: QuoteLayoutElement) => {
@@ -457,7 +459,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
 
     const x = xOf(element.x), y = yOf(yFor(element)), w = wOf(element.width), h = hOf(heightFor(element));
 
-    const text = element.kind === "field" ? fieldText(element) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text;
+    const text = contentLines(element.kind === "field" ? fieldText(element) : element.id === "htg-term-payment" ? `3.   Payment: ${quote.paymentTerms?.trim() ?? ""}` : element.text);
     if (!text?.trim()) return;
     if (element.background !== "transparent") { doc.setFillColor(element.background); doc.rect(x, y, w, h, "F"); }
     setTextStyle(element);
@@ -586,7 +588,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   };
   const totalHeightPercent = (element: QuoteLayoutElement) => totalRowHeights(element).reduce((a, b) => a + b, 0) * 100 / pageHeight;
 
-  const totalsTables = layout.filter(element => element.zone === "body" && element.kind === "table" &&
+  const totalsTables = layout.filter(element => quote.items.length>0 && element.zone === "body" && element.kind === "table" &&
     element.tableType === "totals" && isVisible(element) && visibleTotalRows(element).length > 0);
   const footerTop = Math.min(98, ...headerFooter.filter(element => element.zone === "footer").map(yFor));
   const totalsBottom = branded ? Math.min(footerTop - 1, 84) : footerTop - 1;
@@ -612,7 +614,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     const fontSize = Math.max(5.2, element.fontSize);
     const lineHeight = fontSize * doc.getLineHeightFactor() / doc.internal.scaleFactor;
     const baseline = auto ? fontSize / doc.internal.scaleFactor + 1 : Math.min(baseHeight - 1, element.fontSize * 0.42);
-    const wrap = (value: string, col: number): string[] => doc.splitTextToSize(value, Math.max(1, widths[col] - 2));
+    const wrap = (value: string, col: number): string[] => doc.splitTextToSize(contentLines(value), Math.max(1, widths[col] - 2));
     const headerFont = fontName(element.fontFamily);
     doc.setFont(headerFont, headerFont === "Manrope" || headerFont === "Manrope Attached" ? "bold" : "normal");
     doc.setFontSize(fontSize);
@@ -781,9 +783,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     // the bottom rule and makes the last row look unusually heavy.
   };
 
-  const drawTermsTable = (element: QuoteLayoutElement) => {
+  const visibleTerms = (element: QuoteLayoutElement) => {
     const rawRows = element.termsRows ?? [];
-    const rows = rawRows.filter(row => {
+    return rawRows.filter(row => {
       if (row.id === "warranty" || row.binding?.toLowerCase() === "warranty") return false;
       if (!(row.binding ? resolveBinding(row.binding) : row.text)?.trim()) return false;
       const isPayment = row.id === "payment" || row.binding?.trim().toLowerCase() === "payment terms" || /\bpayment\b/i.test(row.text);
@@ -792,6 +794,9 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       if (technical && (TECHNICAL_RESTRICTED.test(row.text) || (row.binding && TECHNICAL_RESTRICTED.test(row.binding)))) return false;
       return true;
     });
+  };
+  const drawTermsTable = (element: QuoteLayoutElement) => {
+    const rows=visibleTerms(element);
     if (!rows.length) return;
     const x = xOf(element.x), y = yOf(element.y), width = wOf(element.width);
     const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
@@ -823,7 +828,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
       const boundValue = row.binding ? resolveBinding(row.binding) : "";
       const textContent = boundValue ? `${row.text.trim()} ${boundValue}`.trim() : row.text;
       const cellLines = bindings.map((binding, colIndex) =>
-        doc.splitTextToSize(binding === "label" ? (row.label || String(index + 1)) : textContent, Math.max(2, widths[colIndex] - 2.4)),
+        doc.splitTextToSize(binding === "label" ? (row.label || String(index + 1)) : contentLines(textContent), Math.max(2, widths[colIndex] - 2.4)),
       );
       const maxLineCount = Math.max(1, ...cellLines.map(lines => lines.length));
       const rowHeight = element.tableAutoRowHeight === false ? Math.max(1, hOf(element.height) / Math.max(1, rows.length + 1)) : Math.max(5.4, maxLineCount * lineHeightMm + 2.2);
@@ -879,7 +884,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     else drawTextElement(element);
   }
   if (overflowTable) continueTable(overflowTable, nextItemIndex);
-  const page2Body = layout.filter(item => item.zone === "body" && (item.pageNumber === 2 || isTermsTable(item)) && !(item.kind === "table" && item.tableType === "totals") && isVisible(item)).sort((a, b) => a.y - b.y);
+  const page2Body = layout.filter(item => (!isTermsTable(item)||visibleTerms(item).length>0) && (item.kind!=="field" || !!fieldText(item)) && item.zone === "body" && (item.pageNumber === 2 || isTermsTable(item)) && !(item.kind === "table" && item.tableType === "totals") && isVisible(item)).sort((a, b) => a.y - b.y);
   if (page2Body.length > 0) {
     doc.addPage();
     const overflow: { element: QuoteLayoutElement; index: number }[] = [];
@@ -902,27 +907,32 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     totalsY += totalHeightPercent(element);
   }
   if (branded && closing.some(e=>e.kind === "field")) {
+    if(!closing.some(e=>e.kind==="field" && !isAuthorizationElement(e) && !isSignatureElement(e))) {
+      for(let i=closing.length-1;i>=0;i--) if(closing[i].kind!=="field") closing.splice(i,1);
+    }
     const content = closing.filter(e => e.kind==="field" && !isAuthorizationElement(e) && !isSignatureElement(e));
     const signature = closing.filter(e => isAuthorizationElement(e) || isSignatureElement(e));
     let bottom = 89.6;
     for (const right of [false,true]) {
       let cursor=89.6;
       for (const box of content.filter(e => (e.x>=49)===right).sort((a,b)=>a.y-b.y)) {
-        box.y=Math.max(box.y,cursor); box.height=Math.max(box.height,measureField(box));
+        box.y=cursor; box.height=Math.max(box.height,measureField(box));
         cursor=box.y+box.height+0.25;
       }
       bottom=Math.max(bottom,cursor);
     }
     for (const e of signature) e.y=Math.max(e.y,bottom+0.6);
+    const shift=Math.max(0,86-((lastRowBottom===undefined?40.7:totalsY)+2));
+    for(const box of closing) box.y-=shift;
     const end=Math.max(...closing.map(e=>e.y+e.height));
-    if (Math.min(...closing.map(e=>e.y)) < totalsY+0.7 || end>98) {
+    if ((lastRowBottom!==undefined && Math.min(...closing.map(e=>e.y)) < totalsY+0.7) || end>98) {
       doc.addPage();
       const top=Math.max(18,design.header+2);
-      if (end-86+top>96) {
+      if (end-86+shift+top>96) {
         drawDocumentNotes(doc, closing.filter(e=>e.kind==="field").map(e=>({label:e.binding,text:fieldText(e)})),yOf(top),design.footer);
       } else {
         for (const e of closing) {
-          const box={...e,y:e.y-86+top};
+          const box={...e,y:e.y-86+shift+top};
           if (box.kind==="shape") drawImageOrShape(box); else drawTextElement(box);
         }
       }

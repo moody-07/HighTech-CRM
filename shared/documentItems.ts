@@ -13,3 +13,7 @@ export function warrantyLine(quote: Quotation, item: QuoteItem, enabled: boolean
   const term = item.warranty?.trim();
   return (quote.showItemWarranty ?? enabled) && !isSoftware(item) && term ? "Warranty: " + term : "";
 }
+
+export function contentLines(value?:string|null) {
+  return (value??"").split(/\r?\n/).map(line=>line.trim()).filter(Boolean).join("\n");
+}

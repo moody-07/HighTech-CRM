@@ -39,7 +39,7 @@ export function parseAmazonListings(html: string, query: string): PriceListing[]
     const raw = card.match(/<span class="a-offscreen">\s*(?:AED|د\.إ)\s*([\d,]+(?:\.\d+)?)/)?.[1];
     const price = Number(raw?.replace(/,/g, ""));
     if (!title || !href || !Number.isFinite(price) || price <= 0 || !matches(title, query)) return [];
-    return [{ title, source: "Amazon UAE" as const, url: "https://www.amazon.ae" + href, price, currency: "AED" as const }];
+    return [{ title, source: "Amazon.ae" as const, url: "https://www.amazon.ae" + href, price, currency: "AED" as const }];
   });
 }
 
@@ -101,24 +101,15 @@ export async function searchPrices(query: string) {
   const results = await Promise.all(sources.map(async source => {
     try {
       const html = await page(source.url);
-      const listings = "store" in source ? parseStore(html, source.store, query) : parseIraqListings(html, source.name, query);
+      if (source.name==="Amazon.ae" && /captcha|automated access|javascript is disabled/i.test(html)) throw new Error("Source unavailable");
+      const listings = source.name==="Amazon.ae"? parseAmazonListings(html,query) : "store" in source ? parseStore(html, source.store, query) : parseIraqListings(html, source.name, query);
       return { name: source.name, url: source.url, available: true, listings };
     } catch {
       return { name: source.name, url: source.url, available: false, listings: [] as PriceListing[] };
     }
   }));
-  const listings = results.flatMap(result => result.listings.slice(0, 14));
+  const listings = results.flatMap(result => result.listings.slice(0, 12));
   const amazonUrl = "https://www.amazon.ae/s?k=" + q;
-  let amazonStatus: "not-needed" | "available" | "unavailable" = "not-needed";
-  if (!listings.some(item => item.currency === "IQD")) {
-    try {
-      const html = await page(amazonUrl);
-      if (/robot|captcha|automated access|javascript is disabled/i.test(html)) throw new Error("Source unavailable");
-      listings.push(...parseAmazonListings(html, query));
-      amazonStatus = "available";
-    } catch {
-      amazonStatus = "unavailable";
-    }
-  }
+  const amazonStatus = results.find(row=>row.name==="Amazon.ae")?.available ? "available" : "unavailable";
   return { listings: listings.slice(0, 100), sources: results.map(({ name, url, available }) => ({ name, url, available })), amazonUrl, amazonStatus };
 }

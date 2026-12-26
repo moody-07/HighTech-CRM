@@ -1,5 +1,6 @@
 "use client";
 
+import {contentLines} from "@shared/documentItems";
 import { deliveryColumns } from "./deliveryStyle";
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from "react";
 import { ArrowLeft, ArrowRight, Copy, FileText, Image as ImageIcon, Plus, Redo2, Square, Table2, Trash2, Type, Undo2 } from "lucide-react";
@@ -394,7 +395,7 @@ export default function RdlQuotationDesigner({
   };
 
   const zones: DesignerElement["zone"][] = ["header", "body", "footer"];
-  const previewText = (element: DesignerElement) => element.kind === "field" ? `{${element.binding || element.text}}` : element.text;
+  const previewText = (element: DesignerElement) => element.kind === "field" ? (contentLines(element.binding || element.text) ? `{${contentLines(element.binding || element.text)}}` : "") : contentLines(element.text);
   const tableTracks = (element: DesignerElement) => {
     const columns = element.columns ?? [];
     const widths = element.columnWidths?.length === columns.length ? element.columnWidths : columns.map(() => 100 / Math.max(columns.length, 1));
@@ -431,14 +432,15 @@ export default function RdlQuotationDesigner({
   const previewTermsTable = (element: DesignerElement) => {
     const columns = element.columns?.length ? element.columns : ["No.", "Terms & Conditions"];
     const bindings = element.columnBindings ?? ["label", "text"];
-    const rows = element.termsRows ?? [];
+    const rows = (element.termsRows ?? []).filter(r=>r.id!=="warranty" && (r.binding?.trim() || r.text.trim()));
+    if(!rows.length)return null;
     return <div className="flex h-full w-full flex-col overflow-hidden" style={{ fontFamily: element.fontFamily }}>
       <div className="grid shrink-0 items-center px-1 py-0.5 text-[7px] font-semibold" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableHeaderBackground ?? "#183561", color: element.tableHeaderColor ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
         {columns.map((col, idx) => <span key={`${col}-${idx}`} className="truncate" style={{ borderRight: idx < columns.length - 1 && element.tableShowColumnBorders !== false ? "1px solid #ffffff55" : "none" }}>{styledPreview(col, element)}</span>)}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {rows.slice(0, 7).map((row, index) => {
-          const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : row.text;
+          const detail = row.binding ? `${row.text} {${row.binding}}`.trim() : contentLines(row.text);
           const cells = bindings.map(binding => binding === "label" ? row.label : detail);
           return <div key={row.id || index} className="grid min-h-0 flex-1 items-center px-1 text-[6px]" style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: index % 2 ? element.tableAlternateRowColor ?? "#f2f2f2" : element.tableRowBackground ?? "#ffffff", color: element.color, borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>
             {cells.map((cell, col) => <span key={col} className="truncate" style={{ borderRight: col < cells.length - 1 && element.tableShowColumnBorders !== false ? `1px solid ${quoteTableBorderColor(element)}` : "none" }}>{styledPreview(cell, element)}</span>)}
@@ -564,8 +566,8 @@ export default function RdlQuotationDesigner({
                             {columns.map((column, index) => <span key={`${column}-${index}`} className="truncate px-1 py-0.5 text-[7px]" title={column} style={{ borderRight: element.tableShowColumnBorders === false ? "none" : "1px solid #ffffff55" }}>{column}</span>)}
                           </div>
                           <div className="h-[78%] overflow-hidden" style={{ background: element.tableRowBackground ?? "#ffffff", color: element.color, fontFamily: element.fontFamily }}>
-                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ background: element.id === "v14-items" && index % 2 === 0 ? element.tableAlternateRowColor : undefined, borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{isDelivery ? (element.columnBindings?.[index] === "partNo" ? "SKU-001" : element.columnBindings?.[index] === "quantityToShip" ? "1" : "Item description") : index === 0 ? "Item description" : index === 1 ? "1" : "…"}</span>)}</div>
-                            <div className={element.tableAutoRowHeight !== false ? "grid min-h-[50%] items-start py-1" : "grid h-1/2 items-center"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.id === "v14-items" ? "#fff" : element.tableAlternateRowColor ?? "#f2f2f2", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ background: element.id === "v14-items" && index % 2 === 0 ? element.tableAlternateRowColor : undefined, borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{isDelivery ? (element.columnBindings?.[index] === "partNo" ? "SKU-002" : element.columnBindings?.[index] === "quantityToShip" ? "2" : "Item description") : index === 0 ? "Another item" : index === 1 ? "2" : "…"}</span>)}</div>
+                            <div className={element.tableAutoRowHeight !== false ? "grid items-start py-1" : "grid items-center py-1"} style={{ ...tableAlignment(element), gridTemplateColumns: tableTracks(element), background: element.tableRowBackground ?? "#ffffff", borderBottom: element.tableShowRowBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{columns.map((column, index) => <span key={`${column}-${index}`} className={element.tableAutoRowHeight !== false ? "min-w-0 whitespace-pre-wrap break-words px-1 text-[6px]" : "truncate px-1 text-[6px]"} style={{ background: element.id === "v14-items" && index % 2 === 0 ? element.tableAlternateRowColor : undefined, borderRight: element.tableShowColumnBorders === false ? "none" : `1px solid ${quoteTableBorderColor(element)}` }}>{isDelivery ? (element.columnBindings?.[index] === "partNo" ? "SKU-001" : element.columnBindings?.[index] === "quantityToShip" ? "1" : "Item description") : ({number:"01",partNo:"SKU-001",description:"Item description",quantity:"1",unit:"Each",unitPrice:"100.00",amount:"100.00"} as Record<string,string>)[element.columnBindings?.[index]??""] ?? column}</span>)}</div>
+
                           </div>
                         </div>
                     : <span className="w-full whitespace-pre-wrap break-words px-[0.45cqw]">{styledPreview(previewText(element), element)}</span>}
