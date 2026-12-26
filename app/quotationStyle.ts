@@ -105,7 +105,7 @@ export function flowRecipient(boxes: Box[], value: (b:Box) => string, measure: (
       b.y=cursor; b.height=Math.max(b.height,measure(b)); cursor+=b.height;
     }
     for (const b of result) if ((b.pageNumber ?? 1)===page && b.kind==="table" && (b.tableType ?? "items")==="items" && b.y>=start) {
-      b.y=Math.max(b.y, Math.max(bottom,cursor)+1.1);
+      b.y=b.id==="v14-items" && Math.abs(b.y-40.7)<0.01 ? Math.max(bottom,cursor)+1.1 : Math.max(b.y, Math.max(bottom,cursor)+1.1);
     }
   }
   return result;

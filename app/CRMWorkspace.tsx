@@ -1063,7 +1063,7 @@ export default function CRMWorkspace() {
           {section === "products" && <ProductsView state={state} canAdmin={isAdmin && persistent} onSelect={(id, selected) => updateState(current => ({ ...current, products: current.products.map(product => product.id === id ? { ...product, selected } : product) }))} onCreate={() => setProductOpen(true)}/>}
           {section === "price-search" && <AdvancedPriceSearch/>}
           {section === "tendering" && <TenderingView onRefresh={()=>refreshWorkspace(true)} saved={saveStatus==="All changes saved"} isAdmin={isAdmin && persistent} state={state} canWrite={canWrite && persistent} updateState={updateState}/>}
-          {section === "contacts" && <ContactsView directoryActions={directoryActions} state={state} canWrite={canWrite} persistent={persistent} onSynced={refreshWorkspace}/>}
+          {section === "contacts" && <ContactsView directoryActions={directoryActions} state={state} canWrite={canWrite} persistent={persistent} onSynced={async()=>{await refreshWorkspace()}}/>}
           {section === "integrations" && <IntegrationsView state={state} configured={powerAutomateConfigured} isAdmin={isAdmin && persistent} onKeywords={keywords => updateState(current => ({ ...current, settings: { ...current.settings, outlookSubjectKeywords: keywords } }))} notice={integrationNotice} setNotice={setIntegrationNotice}/>}
           {section === "settings" && <SettingsView state={state} isAdmin={isAdmin && persistent} tab={settingsTab} setTab={setSettingsTab} updateState={updateState} memberDraft={memberDraft} setMemberDraft={setMemberDraft} uploadLogo={uploadLogo} uploadBanner={uploadBanner}/>}
         </main>

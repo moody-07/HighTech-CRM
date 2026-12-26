@@ -103,6 +103,7 @@ export default function TenderingView({ state, canWrite, isAdmin, saved, onRefre
           <a className="font-semibold text-blue-800 underline" href={isWebLink(p.url)?p.url:undefined} target="_blank" rel="noreferrer">{p.name}</a>
           <p>{p.checkResult}</p>
           {p.lastAttempt && <p className="text-xs text-muted">Last attempt {new Date(p.lastAttempt).toLocaleString()}</p>}
+          {canWrite && <button className="mt-1 text-xs text-blue-800 underline" onClick={()=>{setTab("tenders");setDraft({...blank(),portalId:p.id,url:p.url});}}>Add a tender from this portal</button>}
           {p.paused && <p className="text-amber-800">Paused to protect your account. {isAdmin && <button className="underline" onClick={()=>updateState(s=>({...s,tenderPortals:s.tenderPortals.map(row=>row.id===p.id?{...row,paused:false,checkResult:"Retry scheduled"}:row)}))}>Resume after review</button>}</p>}
         </div>)}</div></details>
     </div>
