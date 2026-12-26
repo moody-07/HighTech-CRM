@@ -47,6 +47,11 @@ export default function TenderingView({ state, canWrite, isAdmin, saved, onRefre
   }
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(timer); }, []);
+  const privateIds=["daily-ariba","daily-kpcl","daily-wq2","daily-halfaya"];
+  const daily=state.tenderPortals.filter(p=>p.id.startsWith("daily-"));
+  const verified=daily.filter(p=>privateIds.includes(p.id)&&p.lastAttempt&&p.lastAttempt===p.lastCheckedAt&&p.checkResult?.startsWith("Private list"));
+  const scheduled=daily.map(p=>p.lastScheduledAt??"").sort().at(-1);
+  const baghdad=(stamp:string)=>new Date(stamp).toLocaleString("en-GB",{timeZone:"Asia/Baghdad",dateStyle:"short",timeStyle:"short"});
   const due = state.tenderPortals.filter(portal => portalCheckDue(portal, now));
   const day = (value: string) => {
     const date = new Date(value.length === 10 ? value + "T12:00:00+03:00" : value);
@@ -95,14 +100,17 @@ export default function TenderingView({ state, canWrite, isAdmin, saved, onRefre
     <div className="rounded-xl border border-line bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Daily portal checks</h3>
       {isAdmin && <button className={button} disabled={busy||!saved} onClick={check}>{busy?"Checking…":"Check now"}</button>}</div>
+      <div className="my-2 flex flex-wrap gap-x-4 gap-y-1 text-xs"><strong>{verified.length} of 4 private lists verified</strong><span>{scheduled?"Last scheduled run "+baghdad(scheduled)+" Baghdad":"Awaiting the next recorded scheduled run"}</span></div>
       {message && <p className="text-sm" role="status">{message}</p>}
       {!state.tenderPortals.some(p=>p.id.startsWith("daily-")) && <p className="text-sm">No automated review recorded yet.</p>}
       <details className="mt-2"><summary className="cursor-pointer text-sm">Portal results · {state.tenderPortals.filter(p=>p.lastAttempt && p.lastAttempt===p.lastCheckedAt).length} checked · {state.tenderPortals.filter(p=>p.lastAttempt && p.lastAttempt!==p.lastCheckedAt).length} need review</summary>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">{state.tenderPortals.filter(p=>p.id.startsWith("daily-")).map(p=>
         <div key={p.id} className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm">
           <a className="font-semibold text-blue-800 underline" href={isWebLink(p.url)?p.url:undefined} target="_blank" rel="noreferrer">{p.name}</a>
+          <p className="my-1 text-xs font-medium">{privateIds.includes(p.id)?"Private account":"Public board"}</p>
           <p>{p.checkResult}</p>
-          {p.lastAttempt && <p className="text-xs text-muted">Last attempt {new Date(p.lastAttempt).toLocaleString()}</p>}
+          {p.lastAttempt && <p className="text-xs text-muted">{p.lastRunMode==="scheduled"?"Scheduled":"Last attempt"} · {baghdad(p.lastAttempt)} Baghdad</p>}
+          {p.lastCheckedAt && p.lastAttempt!==p.lastCheckedAt && <p className="text-xs text-muted">Last confirmed check {baghdad(p.lastCheckedAt)}</p>}
           {canWrite && <button className="mt-1 text-xs text-blue-800 underline" onClick={()=>{setTab("tenders");setDraft({...blank(),portalId:p.id,url:p.url});}}>Add a tender from this portal</button>}
           {p.paused && <p className="text-amber-800">Paused to protect your account. {isAdmin && <button className="underline" onClick={()=>updateState(s=>({...s,tenderPortals:s.tenderPortals.map(row=>row.id===p.id?{...row,paused:false,checkResult:"Retry scheduled"}:row)}))}>Resume after review</button>}</p>}
         </div>)}</div></details>

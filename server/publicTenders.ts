@@ -22,7 +22,7 @@ function iso(text:string){
 }
 async function get(url:string){
   const r=await fetch(url,{signal:AbortSignal.timeout(12000),redirect:"error",cache:"no-store"});
-  if(!r.ok)throw new Error();
+  if(!r.ok)throw new Error("HTTP "+r.status);
   const html=await r.text();
   if(/Request Limit Reached|access denied|checking your browser/i.test(html))throw new Error();
   return html;
@@ -61,5 +61,5 @@ export async function reviewPublic(source:PublicSource,relevant:RegExp){
       }
     }
     return {source,notices,matches:[] as string[],result:"Public listings checked · "+notices.length+" matches"};
-  }catch{return {source,result:"Public list unavailable or unrecognized. Review manually"};}
+  }catch(error){const code=error instanceof Error && /^HTTP \d{3}$/.test(error.message)?error.message:"unavailable or unrecognized";return {source,result:"Official board "+code+". Retrying daily"};}
 }

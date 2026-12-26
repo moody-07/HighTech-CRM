@@ -4,6 +4,8 @@ export interface TenderPortal {
   url: string;
   lastCheckedAt?: string;
   lastAttempt?: string;
+  lastRunMode?: "scheduled" | "manual";
+  lastScheduledAt?: string;
   checkResult?: string;
   paused?: boolean;
 }

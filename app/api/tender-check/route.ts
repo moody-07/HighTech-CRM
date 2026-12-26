@@ -16,7 +16,7 @@ export async function GET(req:Request) {
   const supplied=Buffer.from(req.headers.get("authorization")||"");
   const expected=Buffer.from("Bearer "+secret);
   if(!secret || supplied.length!==expected.length || !timingSafeEqual(supplied,expected)) return reply(401);
-  return run();
+  return run("scheduled");
 }
 export async function POST(req:Request) {
   if (!process.env.CRON_SECRET) return reply(503,"Scheduler configuration missing");
@@ -24,9 +24,9 @@ export async function POST(req:Request) {
   const user=await authenticateCrmRequest({path:"/api/tender-check",headers:Object.fromEntries(req.headers.entries())} as import("express").Request);
   if(!user || user.mustChangePassword) return reply(401,"Please sign in again");
   if(!workspaceAccessFor(user,(await loadState()).state).isAdmin) return reply(403,"Administrator access required");
-  return run();
+  return run("manual");
 }
-async function run(){
+async function run(mode:"manual"|"scheduled"){
   try {
     const current=await loadState();
     if(!current.persistent || !current.revision) return reply(503,'Workspace storage unavailable');
@@ -40,7 +40,7 @@ async function run(){
     for(let attempt=0;attempt<3;attempt++){
       const fresh=await loadState();
       if(!fresh.persistent || !fresh.revision) return reply(503);
-      const next=mergeReports(fresh.state,reports,new Date().toISOString());
+      const next=mergeReports(fresh.state,reports,new Date().toISOString(),mode);
       if(await saveState(next,fresh.revision)) return reply(200);
     }
     return reply(409);
