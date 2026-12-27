@@ -262,7 +262,7 @@ async function loadAssetsIntoPdf(doc: import("jspdf").jsPDF, layout: QuoteLayout
   return imageCache;
 }
 
-export async function createQuotationPdf(quote: Quotation, format: PdfFormat, settings: WorkspaceState["settings"]): Promise<void> {
+export async function createQuotationPdf(quote: Quotation, format: PdfFormat, settings: WorkspaceState["settings"]): Promise<{ blob: Blob; fileName: string }> {
   quote = { ...quote, items: quote.items.filter(documentItem) };
   const technical = format === "technical";
   const targetCurrency: CurrencyCode = format === "iqd" ? "IQD" : "USD";
@@ -944,7 +944,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
     drawDocumentNotes(doc, [{ label: "Quotation note", text: quote.quotationNote }], yOf(totalsY), settings.quoteFooterHeight);
   }
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
-  doc.save(`${quote.number}-${format.toUpperCase()}.pdf`);
+  return { blob: doc.output("blob"), fileName: `${quote.number}-${format.toUpperCase()}.pdf` };
 }
 
 export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<void> {
@@ -1222,5 +1222,5 @@ export async function createDeliveryRequestPdf(quote: Quotation, settings: Works
   if (quote.showDeliveryNote && quote.deliveryNote?.trim()) deliveryBlocks.push({ label: "Delivery note", text: quote.deliveryNote });
   drawDocumentNotes(doc, deliveryBlocks, deliveryBottom, footerHeight);
   for (let page = 1; page <= doc.getNumberOfPages(); page++) { doc.setPage(page); drawBands(); }
-  doc.save(`${quote.number}-delivery-request.pdf`);
+  return { blob: doc.output("blob"), fileName: `${quote.number}-delivery-request.pdf` };
 }
