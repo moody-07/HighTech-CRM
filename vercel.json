@@ -1,1 +1,1 @@
-{"crons":[{"path":"/api/tender-check","schedule":"0 5 * * *"}]}
+{"crons":[{"path":"/api/tender-check","schedule":"0 5 * * *"},{"path":"/api/cron/quotation-sync","schedule":"15 5 * * *"}]}
