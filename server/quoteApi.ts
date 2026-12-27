@@ -426,7 +426,7 @@ export function registerQuoteApi(app: Express) {
         res.status(409).json({ error: "This workspace was changed by another teammate. Reload to get the latest version." });
         return;
       }
-      scheduleQuotationSync();
+      await scheduleQuotationSync();
       res.json({ ok: true, revision: savedRevision });
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;

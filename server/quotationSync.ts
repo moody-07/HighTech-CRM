@@ -120,13 +120,30 @@ export async function runQuotationSync(maxWaitMs = 45_000) {
     await finish(result.job, error);
   }
 }
-export function scheduleQuotationSync() {
+export async function scheduleQuotationSync() {
   if (!quotationSyncConfigured()) return;
   const work = async () => {
     try { await runQuotationSync(); }
     catch { console.error("[Quotation sync] Worker failed; pending jobs retained"); }
   };
-  try { after(work); } catch { void work(); } // standalone Express development mode
+  try { after(work); return; } catch { /* Pages Router does not always expose the App Router after context. */ }
+  // Vercel exposes the request-lifetime primitive in its Next.js request context.
+  const contexts = globalThis as unknown as Record<symbol, { get?: () => { waitUntil?: (promise: Promise<void>) => void } | undefined } | undefined>;
+  const waitUntil = contexts[Symbol.for("@next/request-context")]?.get?.()?.waitUntil;
+  if (waitUntil) { waitUntil(work()); return; }
+  // If the legacy Pages API is not given a request context, hand off to an
+  // authenticated App Router route that can guarantee the post-response lifetime.
+  if (process.env.VERCEL === "1" && process.env.CRON_SECRET) {
+    try {
+      const response = await fetch("https://hightech-crm.vercel.app/api/quotation-sync-dispatch", {
+        method: "POST", headers: { Authorization: "Bearer " + process.env.CRON_SECRET },
+        redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) return;
+    } catch { /* Durable queue and scheduled recovery remain available. */ }
+    console.warn("[Quotation sync] Dispatch unavailable; pending jobs retained");
+  }
+  void work(); // standalone Express development mode, or best-effort recovery
 }
 
 export async function quotationSyncStatus() {
@@ -158,5 +175,5 @@ export async function retryQuotationSync() {
     }
     await writeOutbox(tx, outbox);
   });
-  scheduleQuotationSync();
+  await scheduleQuotationSync();
 }
