@@ -6,6 +6,7 @@ import { quotationLayout, cleanAddress, brandLayout } from "./quotationStyle";
 import RdlQuotationDesigner from "./RdlQuotationDesigner";
 import AdvancedPriceSearch from "./AdvancedPriceSearch";
 import TenderingView from "./TenderingView";
+import QuotationSyncCard from "./QuotationSyncCard";
 import { createDeliveryRequestPdf, createQuotationPdf } from "./quotePdf";
 import { calculateQuoteTotals, quoteLineTotal, quoteUnitPrice, quoteShippingTotal } from "@shared/quoteMath";
 import {
@@ -1753,6 +1754,7 @@ function IntegrationsView({ state, configured, isAdmin, onKeywords, notice, setN
     }
   };
   return <><SectionHeader eyebrow="CONNECT YOUR TOOLS" title="Integrations" description="Connect email and product workflows to the quote desk."/>
+    <QuotationSyncCard isAdmin={isAdmin}/>
     <div className="grid gap-4 xl:grid-cols-2"><IntegrationCard icon={Cloud} title="QuickBooks" badge="Setup required" description="Import QuickBooks products, SKUs, and cost data into a selectable catalogue." tone="amber"><div className="flex items-start gap-3 rounded-lg bg-[#fdf3dc]/60 p-3"><div className="mt-0.5 flex h-7 w-7 items-center justify-center rounded-md bg-white text-[#8a6110]"><Package size={13}/></div><div><p className="text-[10px] font-semibold text-[#183561]">Ready for QuickBooks OAuth</p><p className="mt-1 text-[9px] leading-4 text-muted">Connect an Intuit developer app to synchronize your live QuickBooks items.</p></div></div><button onClick={() => setNotice("QuickBooks is not connected. Configure an Intuit developer app and approve company access before syncing live products.")} className="mt-3 h-8 rounded-lg border border-line px-3 text-[10px] font-medium text-[#183561] hover:bg-canvas">Connection requirements</button></IntegrationCard>
       <IntegrationCard icon={Mail} title="Outlook · via Power Automate" badge={configured ? "API ready" : "API key needed"} description="Flag an Outlook email to create a CRM opportunity through an authenticated HTTP request." tone={configured ? "green" : "amber"}>
         <div className="space-y-3">

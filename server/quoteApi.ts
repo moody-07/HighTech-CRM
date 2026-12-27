@@ -11,6 +11,7 @@ import { authenticateCrmRequest, clearMustChangePassword, generateTemporaryPassw
 import { getDb } from "./db";
 import { storageGetSignedUrl, storagePutPrivate } from "./storage";
 import { workspaceAccessFor } from "./workspaceAccess";
+import { enqueueQuotationChanges, quotationSyncConfigured, quotationSyncStatus, retryQuotationSync, runQuotationSync, scheduleQuotationSync } from "./quotationSync";
 
 type ApiIdentity = Pick<CrmAuthenticatedUser, "openId" | "authUserId" | "name" | "email" | "role" | "teamRole" | "mustChangePassword">;
 type StoredState = { state: WorkspaceState; revision: number; persistent: boolean };
@@ -139,29 +140,30 @@ export async function loadState(): Promise<StoredState> {
   }
 }
 
-export async function saveState(state: WorkspaceState, expectedRevision: number): Promise<number | null> {
+export async function saveState(state: WorkspaceState, expectedRevision: number, previousState?: WorkspaceState): Promise<number | null> {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  if (expectedRevision === 0) {
-    try {
-      await db.insert(crmWorkspaceState).values({ id: 1, revision: 1, state: state as unknown as Record<string, unknown> });
-      return 1;
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      if (code !== "ER_DUP_ENTRY") throw error;
-      return null;
-    }
+  try {
+    return await db.transaction(async tx => {
+      const revision = expectedRevision + 1;
+      if (expectedRevision === 0) {
+        await tx.insert(crmWorkspaceState).values({ id: 1, revision, state: state as unknown as Record<string, unknown> });
+      } else {
+        const result = await tx.update(crmWorkspaceState)
+          .set({ state: state as unknown as Record<string, unknown>,
+            revision: sql`${crmWorkspaceState.revision} + 1`, updatedAt: new Date() })
+          .where(and(eq(crmWorkspaceState.id, 1), eq(crmWorkspaceState.revision, expectedRevision)))
+          .execute();
+        if (unwrapAffectedRows(result) !== 1) return null;
+      }
+      if (previousState) await enqueueQuotationChanges(tx, previousState, state, revision);
+      return revision;
+    });
+  } catch (error) {
+    const cause = error as { code?: string; cause?: { code?: string } } | null;
+    if (expectedRevision === 0 && (cause?.code === "ER_DUP_ENTRY" || cause?.cause?.code === "ER_DUP_ENTRY")) return null;
+    throw error;
   }
-  const result = await db.update(crmWorkspaceState)
-    .set({
-      state: state as unknown as Record<string, unknown>,
-      revision: sql`${crmWorkspaceState.revision} + 1`,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(crmWorkspaceState.id, 1), eq(crmWorkspaceState.revision, expectedRevision)))
-    .execute();
-  if (unwrapAffectedRows(result) !== 1) return null;
-  return expectedRevision + 1;
 }
 
 function safeEqualSecret(received: string, expected: string): boolean {
@@ -363,6 +365,9 @@ export function registerQuoteApi(app: Express) {
       return;
     }
     const { revision, state } = parsed.data;
+    if (revision !== current.revision) {
+      res.status(409).json({ error: "This workspace was changed by another teammate. Reload to get the latest version." }); return;
+    }
     if (!current.persistent) {
       res.status(503).json({ error: "Persistent database storage is not available." });
       return;
@@ -416,17 +421,51 @@ export function registerQuoteApi(app: Express) {
       return;
     }
     try {
-      const savedRevision = await saveState(nextState, revision);
+      const savedRevision = await saveState(nextState, revision, current.state);
       if (savedRevision === null) {
         res.status(409).json({ error: "This workspace was changed by another teammate. Reload to get the latest version." });
         return;
       }
+      scheduleQuotationSync();
       res.json({ ok: true, revision: savedRevision });
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
       console.error(`[CRM state] Save failed (${typeof code === "string" ? code : "UNKNOWN"})`);
       res.status(500).json({ error: "Unable to save workspace data." });
     }
+  });
+
+  app.get("/api/crm/quotation-sync", async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    if (!user || user.mustChangePassword || !roleFlags(user, current.state).canRead) {
+      res.status(user ? 403 : 401).json({ error: "Workspace access required" }); return;
+    }
+    try { res.set("Cache-Control", "no-store").json(await quotationSyncStatus()); }
+    catch { res.status(503).json({ error: "Synchronization status unavailable" }); }
+  });
+  app.post("/api/crm/quotation-sync", async (req, res) => {
+    const user = await getIdentity(req);
+    const current = await loadState();
+    if (!user || user.mustChangePassword || !roleFlags(user, current.state).isAdmin) {
+      res.status(user ? 403 : 401).json({ error: "Administrator access required" }); return;
+    }
+    if (req.header("x-crm-action") !== "retry-quotation-sync" || req.header("sec-fetch-site") !== "same-origin") {
+      res.status(403).json({ error: "Use the CRM integrations page" }); return;
+    }
+    if (!quotationSyncConfigured()) {
+      res.status(503).json({ error: "Quotation flow URL is not configured" }); return;
+    }
+    try { await retryQuotationSync(); res.json({ ok: true }); }
+    catch { res.status(503).json({ error: "Unable to retry quotation synchronization" }); }
+  });
+  app.get("/api/cron/quotation-sync", async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret || !safeEqualSecret(req.header("authorization") ?? "", "Bearer " + secret)) {
+      res.status(401).json({ error: "Unauthorized" }); return;
+    }
+    try { await runQuotationSync(60_000); res.json({ ok: true }); }
+    catch { res.status(503).json({ error: "Quotation synchronization temporarily unavailable" }); }
   });
 
   app.post("/api/crm/attachments", express.raw({ type: "application/octet-stream", limit: "20mb" }), async (req, res) => {
@@ -514,6 +553,7 @@ export function registerQuoteApi(app: Express) {
   app.get("/api/power-automate/docs", (_req, res) => {
     res.json({
       title: "High Tech CRM Power Automate API",
+      quotationSync: { direction: "CRM to SharePoint", method: "POST", destination: "POWER_AUTOMATE_QUOTATION_FLOW_URL (server secret)", events: ["quotation.created", "quotation.updated"], updateThreshold: 3, debounceMs: 3000, key: "id", version: "monotonic workspace revision", statusEndpoint: "GET /api/crm/quotation-sync", note: "Single complete quotation snapshot per request; resolve ownerEmail, sharePointCustomerId and calculated totals on the server." },
       authentication: "Authorization: Bearer <POWER_AUTOMATE_API_KEY>",
       sharePointCustomerSync: {
         manualSyncEndpoint: "POST /api/crm/customer-sync (signed-in editor/admin; server calls the flow URL stored in POWER_AUTOMATE_CUSTOMER_FLOW_URL)",
