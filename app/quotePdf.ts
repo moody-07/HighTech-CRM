@@ -947,7 +947,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   return { blob: doc.output("blob"), fileName: `${quote.number}-${format.toUpperCase()}.pdf` };
 }
 
-export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<void> {
+export async function createDeliveryRequestPdf(quote: Quotation, settings: WorkspaceState["settings"]): Promise<{ blob: Blob; fileName: string }> {
   const requestedItems = quote.items
     .map((item,index) => ({ item, line:index+1, quantity: quantityToBeDelivered(item) }))
     .filter(row => row.quantity > 0 && documentItem(row.item));

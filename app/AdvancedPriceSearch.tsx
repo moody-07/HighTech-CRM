@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { comparisonStores, AED_PER_USD, comparisonRows, type PriceListing } from "@shared/priceSearch";
+import { productMatchScore } from "@shared/productSearch";
 import { useErbil } from "./useErbil";
 import { estimateDubai } from "@shared/priceSearch";
 const searchCache=new Map<string,{at:number;data:SearchResult}>();
@@ -39,18 +40,18 @@ export default function AdvancedPriceSearch() {
     const price=Number(manual[store.name]);
     return price>0&&Number.isFinite(price)?[{title:searched,manual:true,price,currency:store.currency,source:store.name,url:store.search+encodeURIComponent(searched)}]:[];
   });
-  const rows=validRate?comparisonRows([...(result?.listings||[]),...entered],rate,costs?.perUnit??null):[];
+  const rows=comparisonRows([...(result?.listings||[]),...entered],validRate?rate:1,costs?.perUnit??null);
   const shops=comparisonStores.map(store=>{
-    const offers=rows.filter(row=>row.item.source===store.name);
+    const offers=rows.filter(row=>row.item.source===store.name).sort((a,b)=>productMatchScore(b.item.title,searched)-productMatchScore(a.item.title,searched)||a.item.price-b.item.price);
     const best=offers.find(row=>row.item.manual)??offers[0];
     const source=result?.sources.find(s=>s.name===store.name);
     return {store,best,offers,source};
-  }).sort((a,b)=>(a.best?.total??Infinity)-(b.best?.total??Infinity));
+  }).sort((a,b)=>validRate?((a.best?.total??Infinity)-(b.best?.total??Infinity)):0);
   const iraq=shops.find(s=>s.store.region==="Iraq"&&s.best)?.best;
   async function search(event: FormEvent){
     event.preventDefault();
     const term=query.trim();
-    if(term.length<2||!validRate||loading)return;
+    if(term.length<2||loading)return;
     setSearched(term);setLoading(true);setError("");setManual({});
     setResult({listings:[],sources:[]});
     await Promise.all(["Iraq","Dubai"].map(async region=>{
@@ -91,9 +92,9 @@ export default function AdvancedPriceSearch() {
         </label>
         <label className="text-xs font-medium text-[#183561]">
           IQD per USD
-          <input type="number" min="0.000001" step="any" value={iqdRate} onChange={event => setIqdRate(event.target.value)} required className="mt-1 block h-10 w-32 rounded-lg border border-line px-3 text-sm"/>
+          <input type="number" min="0.000001" step="any" value={iqdRate} onChange={event => setIqdRate(event.target.value)} className="mt-1 block h-10 w-32 rounded-lg border border-line px-3 text-sm"/>
         </label>
-        <button disabled={loading || query.trim().length < 2 || !validRate} className="h-10 rounded-lg bg-[#183561] px-5 text-sm font-semibold text-white disabled:opacity-50">{loading ? "Searching…" : "Search prices"}</button>
+        <button disabled={loading || query.trim().length < 2} className="h-10 rounded-lg bg-[#183561] px-5 text-sm font-semibold text-white disabled:opacity-50">{loading ? "Searching…" : "Search prices"}</button>
       </form>
       <p className="mt-3 text-xs text-muted">1 USD = {AED_PER_USD} AED · <a className="underline" href="https://pashadollar.com/dollar/erbil" target="_blank" rel="noreferrer">Pasha Dollar · {market.label}</a> {override!==null && market.value && <button className="underline" onClick={()=>setIqdRate(null)}>Use market rate</button>}</p>
       {(["Iraq", "Dubai"] as const).map(region => <div key={region} className="mt-3 flex flex-wrap gap-3 text-xs">
@@ -119,28 +120,28 @@ export default function AdvancedPriceSearch() {
     {result && <section className="min-w-0 rounded-xl border border-line bg-white p-4 shadow-sm">
       <h3 className="break-words font-semibold text-[#183561]">Unit prices for “{searched}”</h3>
       <p className="mt-1 text-sm">{!validRate?"Enter a positive IQD rate to compare prices.":costs?"Dubai costs include freight and transfer.":"Base prices only. Enter shipment details above to include Dubai freight and transfer."}</p>
-      <p className="my-2 text-xs text-muted">Lowest match per store. Check the exact variant and stock before ordering. Local delivery excluded. A manual price overrides that store until cleared or you search again.</p>
+      <p className="my-2 text-xs text-muted">Best product match per store, with price used to break ties. Check the exact variant and stock before ordering. Local delivery excluded. A manual price overrides that store until cleared or you search again.</p>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm tabular-nums [&_td]:p-3 [&_th]:p-3">
           <thead className="bg-[#183561] text-xs text-white"><tr><th>Store / offer</th><th>List price</th>{costs&&<><th>Base USD</th><th>Extra USD</th></>}<th>Unit USD</th><th>Unit IQD</th><th>vs. lowest Iraq (USD)</th><th>Manual price</th></tr></thead>
           <tbody>{shops.map(({store,source,best,offers})=>{
             const url=source?.url||store.search+encodeURIComponent(searched);
-            const diff=best&&iraq?best.total-iraq.total:null;
-            const lowest=best&&!loading&&shops[1]?.best&&best.total===shops[0]?.best?.total;
+            const diff=validRate&&best&&iraq?best.total-iraq.total:null;
+            const lowest=validRate&&best&&!loading&&shops[1]?.best&&best.total===shops[0]?.best?.total;
             return <tr key={store.name} className={"border-b border-line "+(lowest?"bg-emerald-50":"")}>
               <td className="min-w-[210px] max-w-xs">
                 <a className="font-semibold text-[#0f4ba3] underline" href={url} target="_blank" rel="noreferrer">{store.name}</a> · {store.region}
                 {lowest&&<strong className="block text-xs text-emerald-800">Lowest listed cost</strong>}
-                <div className="mt-1 text-xs">{best ? best.item.manual?"Entered manually":<a className="line-clamp-3 underline" href={best.item.url} target="_blank" rel="noreferrer">{best.item.title}</a>:!validRate?"Rate required":!source&&loading?"Searching…":source?.available?"No matching price":"Lookup unavailable"}</div>
+                <div className="mt-1 text-xs">{best ? best.item.manual?"Entered manually":<a className="line-clamp-3 underline" href={best.item.url} target="_blank" rel="noreferrer">{best.item.title}</a>:!source&&loading?"Searching…":source?.available?"No matching price":"Lookup unavailable"}</div>
                 {offers.length>1&&<details className="mt-2 text-xs"><summary className="cursor-pointer text-[#0f4ba3]">{offers.length-1} more</summary>
-                  {offers.filter(o=>o!==best).map((o,j)=><a className="mt-2 block underline" key={j} href={o.item.url} target="_blank" rel="noreferrer">{o.item.title} · {format(o.item.price)} {store.currency} · ${format(o.total)}/unit</a>)}
+                  {offers.filter(o=>o!==best).map((o,j)=><a className="mt-2 block underline" key={j} href={o.item.url} target="_blank" rel="noreferrer">{o.item.title} · {format(o.item.price)} {store.currency} {validRate&&` · ${format(o.total)}/unit`}</a>)}
                 </details>}
               </td>
               <td className="whitespace-nowrap">{best?format(best.item.price)+" "+store.currency:"–"}</td>
-              {costs&&<td>{best?format(best.usd):"–"}</td>}
-              {costs&&<td>{best&&store.region==="Dubai"?format(best.extra):"–"}</td>}
-              <td className="font-semibold">{best?format(best.total):"–"}</td>
-              <td className="font-semibold">{best?best.iqd.toLocaleString("en-US"):"–"}</td>
+              {costs&&<td>{best&&validRate?format(best.usd):"–"}</td>}
+              {costs&&<td>{best&&validRate&&store.region==="Dubai"?format(best.extra):"–"}</td>}
+              <td className="font-semibold">{best&&validRate?format(best.total):"–"}</td>
+              <td className="font-semibold">{best&&validRate?best.iqd.toLocaleString("en-US"):"–"}</td>
               <td className={diff!==null&&diff<0?"text-emerald-800":""}>{diff===null?"–":(diff>0?"+":"")+format(diff)}</td>
               <td><label className="text-xs">{store.currency}<input aria-label={store.name+" price in "+store.currency} className="block w-28 rounded border border-line p-2" type="number" step="any" min="0.01" placeholder="Enter price" value={manual[store.name]??""} onChange={e=>setManual({...manual,[store.name]:e.target.value})}/></label></td>
             </tr>;
