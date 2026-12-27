@@ -1,3 +1,4 @@
+import { productMatchScore, alternateProductQuery } from "../shared/productSearch";
 import { stores, type PriceListing } from "../shared/priceSearch";
 
 function text(value: string) {
@@ -9,8 +10,7 @@ function text(value: string) {
 }
 
 export function matches(title: string, query: string) {
-  const normalized = title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
-  return query.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).every(word => normalized.includes(word));
+  return productMatchScore(title, query) > 0;
 }
 
 export function parseIraqListings(html: string, source: "Kenzam" | "PriceTeq", query: string): PriceListing[] {
@@ -90,6 +90,7 @@ export function parseStore(html: string, store: typeof stores[number], query: st
 
 export async function searchPrices(query: string, iraqOnly=false) {
   const q = encodeURIComponent(query);
+  const alternate = alternateProductQuery(query);
   const sources = [
     { name: "Kenzam" as const, url: "https://www.kenzam.com/search?q=" + q + "&lan=en" },
     { name: "PriceTeq" as const, url: "https://priceteq.com/iq/search?q=" + q },
@@ -102,10 +103,19 @@ export async function searchPrices(query: string, iraqOnly=false) {
   }
   const results = await Promise.all(sources.map(async source => {
     try {
-      const html = await page(source.url);
-      if (source.name==="Amazon.ae" && /captcha|automated access|javascript is disabled/i.test(html)) throw new Error("Source unavailable");
-      const listings = source.name==="Amazon.ae"? parseAmazonListings(html,query) : "store" in source ? parseStore(html, source.store, query) : parseIraqListings(html, source.name, query);
-      return { name: source.name, url: source.url, available: true, listings };
+      const parse = (html:string) => {
+        if (source.name==="Amazon.ae" && /captcha|automated access|javascript is disabled/i.test(html)) throw new Error("Source unavailable");
+        return source.name==="Amazon.ae"? parseAmazonListings(html,query) : "store" in source ? parseStore(html, source.store, query) : parseIraqListings(html, source.name, query);
+      };
+      let listings = parse(await page(source.url));
+      if (!listings.length && alternate) {
+        const at=source.url.lastIndexOf(q);
+        const retryUrl=source.url.slice(0,at)+encodeURIComponent(alternate)+source.url.slice(at+q.length);
+        try { listings=parse(await page(retryUrl)); } catch { /* Keep the original source status. */ }
+      }
+      const unique = [...new Map(listings.map(row=>[row.url,row])).values()];
+      unique.sort((a,b)=>productMatchScore(b.title,query)-productMatchScore(a.title,query)||a.price-b.price);
+      return { name: source.name, url: source.url, available: true, listings:unique };
     } catch {
       return { name: source.name, url: source.url, available: false, listings: [] as PriceListing[] };
     }

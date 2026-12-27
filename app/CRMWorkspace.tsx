@@ -5,9 +5,11 @@ import { deliveryDesign, deliveryTemplate, deliveryTitle } from "./deliveryStyle
 import { quotationLayout, cleanAddress, brandLayout } from "./quotationStyle";
 import RdlQuotationDesigner from "./RdlQuotationDesigner";
 import AdvancedPriceSearch from "./AdvancedPriceSearch";
+import { searchCatalogue } from "@shared/productSearch";
 import TenderingView from "./TenderingView";
 import QuotationSyncCard from "./QuotationSyncCard";
 import { createDeliveryRequestPdf, createQuotationPdf } from "./quotePdf";
+import DocumentPreview, { workbookPreview, type PreviewFile, type PreviewState } from "./DocumentPreview";
 import { calculateQuoteTotals, quoteLineTotal, quoteUnitPrice, quoteShippingTotal } from "@shared/quoteMath";
 import {
   cloneDefaultWorkspaceState,
@@ -179,6 +181,20 @@ export default function CRMWorkspace() {
   const [settingsTab, setSettingsTab] = useState<"workspace" | "documents" | "members">("workspace");
   const [integrationNotice, setIntegrationNotice] = useState("");
   const [exportNotice, setExportNotice] = useState("");
+  const [documentPreview, setDocumentPreview] = useState<PreviewState | null>(null);
+  const previewGeneration = useRef(0);
+  const closeDocumentPreview = () => { previewGeneration.current += 1; setDocumentPreview(null); };
+  const openDocumentPreview = async (title: string, generate: () => Promise<PreviewFile>) => {
+    const generation = ++previewGeneration.current;
+    setExportNotice("");
+    setDocumentPreview({ kind: "loading", title });
+    try {
+      const file = await generate();
+      if (generation === previewGeneration.current) setDocumentPreview({ kind: "ready", file });
+    } catch (error) {
+      if (generation === previewGeneration.current) setDocumentPreview({ kind: "error", title, message: error instanceof Error ? error.message : "Unable to prepare the document." });
+    }
+  };
 
   // Auth form states
   const [loginEmail, setLoginEmail] = useState("");
@@ -569,7 +585,7 @@ export default function CRMWorkspace() {
     setCreateQuoteOpen(true);
   };
 
-  const exportExcel = async (quote: Quotation) => {
+  const exportExcel = (quote: Quotation) => openDocumentPreview("Quotation Excel", async () => {
     const XLSX = await import("xlsx");
     const fields = state.settings.exportFields;
     const totals = calculateQuoteTotals(quote);
@@ -652,19 +668,15 @@ export default function CRMWorkspace() {
     detail["!cols"] = columns.map(column => ({ wch: Math.max(14, column.key === "description" ? 62 : column.label.length + 4) }));
     XLSX.utils.book_append_sheet(workbook, cover, "Quotation");
     XLSX.utils.book_append_sheet(workbook, detail, "Items");
-    XLSX.writeFile(workbook, `${quote.number}.xlsx`);
+    return workbookPreview(XLSX, workbook, "Quotation Excel", `${quote.number}.xlsx`);
+  });
+
+  const exportPdf = (quote: Quotation, format: "iqd" | "usd" | "technical") => {
+    const title = format === "technical" ? "Technical quotation" : "Quotation " + format.toUpperCase();
+    return openDocumentPreview(title, async () => ({ title, ...await createQuotationPdf(quote, format, state.settings) }));
   };
 
-  const exportPdf = async (quote: Quotation, format: "iqd" | "usd" | "technical") => {
-    try {
-      await createQuotationPdf(quote, format, state.settings);
-      setExportNotice("");
-    } catch (error) {
-      setExportNotice(error instanceof Error ? error.message : "Unable to generate the PDF.");
-    }
-  };
-
-  const exportItemsExcel = async (quote: Quotation) => {
+  const exportItemsExcel = (quote: Quotation) => openDocumentPreview("Quotation items", async () => {
     const XLSX = await import("xlsx");
     const headers = ["Item ID", "Source", "SKU", "Description", "Quantity", "Unit", "Cost", "Profit Margin %", "Manual Sale Unit Price", "Line Tax %", "Availability", "Warranty", "Supplier Information", "Qty To Be Shipped", "Qty Shipped"];
     const rows: Array<Array<string | number>> = quote.items.filter(documentItem).map(item => [
@@ -689,8 +701,8 @@ export default function CRMWorkspace() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Items");
     XLSX.utils.book_append_sheet(workbook, guide, "Schema");
-    XLSX.writeFile(workbook, `${quote.number}-items.xlsx`);
-  };
+    return workbookPreview(XLSX, workbook, "Quotation items", `${quote.number}-items.xlsx`);
+  });
 
   const importItemsExcel = async (quote: Quotation, file: File) => {
     if (typeof window !== "undefined" && !window.confirm("Importing this spreadsheet will replace the quotation's current item lines. Shipped quantities will remain unchanged. Continue?")) return;
@@ -738,7 +750,7 @@ export default function CRMWorkspace() {
     setSaveStatus(`${imported.length} item${imported.length === 1 ? "" : "s"} imported`);
   };
 
-  const exportPurchaseOrder = async (quote: Quotation) => {
+  const exportPurchaseOrder = (quote: Quotation) => openDocumentPreview("Purchase order", async () => {
     const XLSX = await import("xlsx");
     const groups = new Map<string, QuoteItem[]>();
     for (const item of quote.items.filter(documentItem)) {
@@ -777,34 +789,41 @@ export default function CRMWorkspace() {
     sheet["!merges"] = merges;
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, "Purchase Order");
-    XLSX.writeFile(workbook, `${quote.number}-purchase-order.xlsx`);
-  };
+    return workbookPreview(XLSX, workbook, "Purchase order", `${quote.number}-purchase-order.xlsx`);
+  });
 
-  const exportDeliveryRequest = async (quote: Quotation) => {
+  const exportDeliveryRequest = (quote: Quotation) => {
     const requestedItems = quote.items.map(item => ({
       item,
       quantity: Math.min(Math.max(0, item.quantityToShip ?? 0), Math.max(0, item.quantity - (item.quantityShipped ?? 0))),
     })).filter(row => row.quantity > 0 && documentItem(row.item));
-    if (requestedItems.length === 0) {
+    if (!requestedItems.length) {
       setExportNotice("Enter a quantity to be shipped on at least one item line first.");
       return;
     }
-    try {
-      await createDeliveryRequestPdf(quote, state.settings);
-      setExportNotice("");
-      const occurredAt = new Date().toISOString();
-      updateQuote(quote.id, current => ({
-        ...current,
-        items: current.items.map(item => {
-          if (!documentItem(item)) return item;
-          const requested = Math.min(Math.max(0, item.quantityToShip ?? 0), Math.max(0, item.quantity - (item.quantityShipped ?? 0)));
-          return { ...item, quantityShipped: (item.quantityShipped ?? 0) + requested, quantityToShip: 0 };
-        }),
-        timeline: [{ id: newId(), kind: "note", title: "Delivery request generated", body: `Generated a delivery request for ${requestedItems.reduce((sum, row) => sum + row.quantity, 0)} item units.`, author: user?.name || user?.email || quote.owner, occurredAt }, ...current.timeline],
-      }));
-    } catch (error) {
-      setExportNotice(error instanceof Error ? error.message : "Unable to generate the delivery request PDF.");
-    }
+    const snapshot = JSON.stringify(quote);
+    const quantities = new Map(requestedItems.map(row => [row.item.id, row.quantity]));
+    return openDocumentPreview("Delivery request", async () => ({
+      title: "Delivery request",
+      ...await createDeliveryRequestPdf(quote, state.settings),
+      delivery: true,
+      beforeDownload: () => {
+        const current = liveState.current.quotations.find(item => item.id === quote.id);
+        if (!current || JSON.stringify(current) !== snapshot)
+          throw new Error("The quotation changed while you were reviewing it. Close this preview and generate a fresh delivery request.");
+      },
+      afterDownload: () => {
+        const occurredAt = new Date().toISOString();
+        updateQuote(quote.id, current => ({
+          ...current,
+          items: current.items.map(item => {
+            const quantity = quantities.get(item.id);
+            return quantity === undefined ? item : { ...item, quantityShipped: (item.quantityShipped ?? 0) + quantity, quantityToShip: 0 };
+          }),
+          timeline: [{ id: newId(), kind: "note", title: "Delivery request generated", body: `Generated a delivery request for ${requestedItems.reduce((sum, row) => sum + row.quantity, 0)} item units.`, author: user?.name || user?.email || quote.owner, occurredAt }, ...current.timeline],
+        }));
+      },
+    }));
   };
 
   const returnShippedItems = (quote: Quotation, itemId: string, quantity: number) => {
@@ -1082,6 +1101,7 @@ export default function CRMWorkspace() {
         {state.customers.flatMap(customer => customer.contacts.map((contact, idx) => <option key={`${customer.id}-${idx}`} value={contact.name}>{customer.name}</option>))}
       </datalist>
 
+      {documentPreview && <DocumentPreview preview={documentPreview} onClose={closeDocumentPreview}/>}
       {exportNotice && <div role="status" className="no-print fixed bottom-5 right-5 z-40 flex max-w-sm items-start gap-3 rounded-xl border border-line bg-white p-4 shadow-xl"><p className="text-[11px] leading-5 text-[#183561]">{exportNotice}</p><button onClick={() => setExportNotice("")} className="text-muted" aria-label="Dismiss notification"><X size={14}/></button></div>}
 
       {changePasswordOpen && (
@@ -1465,15 +1485,15 @@ function QuotationEditor({ directoryActions, quote, state, canWrite, onBack, onU
         <p className="mt-1 text-[10px] text-muted">Prepared for {quote.customer} · Created {shortDate(quote.createdAt)}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onExportExcel}>Download Excel</ActionButton>
+        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onExportExcel}>Preview Excel</ActionButton>
         <select aria-label="PDF document type" className="h-9 rounded-lg border border-line bg-white px-2.5 text-[10px] text-[#183561]" value={pdfFormat} onChange={event => setPdfFormat(event.target.value as typeof pdfFormat)}>
           <option value="iqd">Quotation IQD</option>
           <option value="usd">Quotation USD</option>
           <option value="technical">Technical Quotation</option>
         </select>
-        <ActionButton variant="secondary" icon={ArrowDownToLine} disabled={pdfFormat === "technical" && !hasDatasheetUrl} onClick={() => onExportPdf(pdfFormat)}>Generate PDF</ActionButton>
-        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onPurchaseOrder}>Purchase order</ActionButton>
-        <ActionButton icon={Truck} onClick={onDeliveryRequest} disabled={!canWrite || !canGenerateDelivery}>Delivery request</ActionButton>
+        <ActionButton variant="secondary" icon={ArrowDownToLine} disabled={pdfFormat === "technical" && !hasDatasheetUrl} onClick={() => onExportPdf(pdfFormat)}>Preview PDF</ActionButton>
+        <ActionButton variant="secondary" icon={FileSpreadsheet} onClick={onPurchaseOrder}>Preview purchase order</ActionButton>
+        <ActionButton icon={Truck} onClick={onDeliveryRequest} disabled={!canWrite || !canGenerateDelivery}>Preview delivery request</ActionButton>
       </div>
     </div>
     <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(270px,19%)]">
@@ -1568,7 +1588,7 @@ function QuotationEditor({ directoryActions, quote, state, canWrite, onBack, onU
       </aside>
     </div>
     <div className="mt-3 min-w-0 space-y-3">
-        <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-4"><div><p className="text-[12px] font-semibold text-[#183561]">Items</p><p className="mt-0.5 text-[10px] text-muted">Catalog products and manual write-ins</p></div><div className="flex flex-wrap gap-2"><ActionButton variant="secondary" icon={Download} onClick={onExportItems}>Export items</ActionButton><ActionButton variant="secondary" icon={FileSpreadsheet} onClick={() => itemImportRef.current?.click()} disabled={!canWrite}>Import Excel</ActionButton><input ref={itemImportRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={event => { const file = event.target.files?.[0]; if (file) onImportItems(file); event.target.value = ""; }}/><ActionButton variant="secondary" icon={Package} onClick={onCatalog} disabled={!canWrite}>Browse products</ActionButton><ActionButton icon={Plus} onClick={onWriteIn} disabled={!canWrite}>Write-in item</ActionButton></div></div>
+        <Card className="overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-4"><div><p className="text-[12px] font-semibold text-[#183561]">Items</p><p className="mt-0.5 text-[10px] text-muted">Catalog products and manual write-ins</p></div><div className="flex flex-wrap gap-2"><ActionButton variant="secondary" icon={Download} onClick={onExportItems}>Preview item export</ActionButton><ActionButton variant="secondary" icon={FileSpreadsheet} onClick={() => itemImportRef.current?.click()} disabled={!canWrite}>Import Excel</ActionButton><input ref={itemImportRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={event => { const file = event.target.files?.[0]; if (file) onImportItems(file); event.target.value = ""; }}/><ActionButton variant="secondary" icon={Package} onClick={onCatalog} disabled={!canWrite}>Browse products</ActionButton><ActionButton icon={Plus} onClick={onWriteIn} disabled={!canWrite}>Write-in item</ActionButton></div></div>
           <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-2 text-[11px]">
             <span className="text-muted">Screen view</span>
             <label>Horizontal <select className="rounded border border-line p-1" value={horizontal} onChange={e => setHorizontal(e.target.value)}>
@@ -1655,13 +1675,13 @@ function Timeline({ timeline }: { timeline: QuoteActivity[] }) {
 function CatalogPicker({ products, onClose, onAdd }: { products: Product[]; onClose: () => void; onAdd: (products: Product[]) => void }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const available = products.filter(product => product.selected && `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(query.toLowerCase()));
+  const available = searchCatalogue(products.filter(product => product.selected), query);
   return <Modal title="Add catalogue products" description="Choose from your active product catalogue." onClose={onClose} wide><div className="mb-3 flex items-center justify-between gap-3"><div className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-line px-3 text-muted"><Search size={13}/><input className="w-full bg-transparent text-[11px] outline-none" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search product or SKU"/></div><StatusPill tone="blue">{available.length} products</StatusPill></div><div className="max-h-[50vh] overflow-auto rounded-lg border border-line"><table className="w-full min-w-[600px] text-left"><thead><tr className="h-9 border-b border-line bg-[#f2f2f2]/60 text-[9px] text-muted"><th className="w-10 px-3"/><th className="px-2">Product</th><th className="px-2">SKU</th><th className="px-2">Source</th><th className="px-3 text-right">Unit cost</th></tr></thead><tbody className="divide-y divide-line">{available.map(product => <tr key={product.id} className="h-12 hover:bg-[#fafafa]"><td className="px-3"><input type="checkbox" checked={selected.includes(product.id)} onChange={e => setSelected(current => e.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))}/></td><td className="px-2"><p className="text-[10px] font-medium">{product.name}</p><p className="mt-0.5 text-[9px] text-muted">{product.category}</p></td><td className="px-2 font-mono text-[9px] text-muted">{product.sku || "—"}</td><td className="px-2"><StatusPill tone={product.source === "quickbooks" ? "blue" : "gray"}>{product.source === "quickbooks" ? "QuickBooks" : "Write-in"}</StatusPill></td><td className="px-3 text-right font-mono text-[10px]">{money(product.unitCost, product.currency)}</td></tr>)}</tbody></table>{available.length === 0 && <p className="py-10 text-center text-[10px] text-muted">No selected catalogue products match.</p>}</div><div className="mt-4 flex items-center justify-between"><p className="text-[10px] text-muted">{selected.length} selected</p><div className="flex gap-2"><ActionButton variant="secondary" onClick={onClose}>Cancel</ActionButton><ActionButton icon={Plus} onClick={() => onAdd(products.filter(product => selected.includes(product.id)))} disabled={selected.length === 0}>Add selected</ActionButton></div></div></Modal>;
 }
 
 function ProductsView({ state, canAdmin, onSelect, onCreate }: { state: WorkspaceState; canAdmin: boolean; onSelect: (id: string, selected: boolean) => void; onCreate: () => void }) {
   const [query, setQuery] = useState("");
-  const products = state.products.filter(product => `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(query.toLowerCase()));
+  const products = searchCatalogue(state.products, query);
   const selectedCount = state.products.filter(product => product.selected).length;
   return <><SectionHeader eyebrow="PRODUCT CATALOGUE" title="Products" description="Choose the items your team can add to quotations." actions={<div className="flex gap-2"><ActionButton variant="secondary" icon={RefreshCw} onClick={() => window.history.pushState(null,"","/integrations")} disabled={!canAdmin}>QuickBooks setup</ActionButton><ActionButton icon={Plus} onClick={onCreate} disabled={!canAdmin}>Add write-in product</ActionButton></div>}/>
     <div className="mb-4 grid gap-3 sm:grid-cols-3"><Metric label="Catalogue products" value={state.products.length.toString()} detail="Available for quotations" icon={Package} accent="navy"/><Metric label="Selected for quote entry" value={selectedCount.toString()} detail="Visible in the product picker" icon={CheckCircle2} accent="green"/><Metric label="QuickBooks catalogue" value={state.products.filter(p => p.source === "quickbooks").length.toString()} detail="Synced QuickBooks items" icon={Cloud} accent="blue"/></div>

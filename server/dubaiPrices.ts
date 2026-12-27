@@ -1,3 +1,4 @@
+import { productMatchScore, alternateProductQuery } from "../shared/productSearch";
 import type {Browser} from "playwright-core";
 import { stores,type PriceListing } from "../shared/priceSearch";
 import { matches,parseAmazonListings,parseStore,parseAed } from "./priceSearch";
@@ -6,8 +7,8 @@ type Store=(typeof stores)[number];
 type Result={name:Store["name"];available:boolean;url:string;listings:PriceListing[]};
 const vendors=stores.filter(s=>s.currency==="AED");
 
-async function readStore(browser:Browser,store:Store,query:string):Promise<Result>{
-  const url=store.search+encodeURIComponent(query);
+async function readStore(browser:Browser,store:Store,query:string, searchTerm=query, quick=false):Promise<Result>{
+  const url=store.search+encodeURIComponent(searchTerm);
   const result:Result={name:store.name,available:false,url,listings:[]};
   const origin=new URL(store.search).origin;
   if(new URL(url).origin!==origin || (store.name==="Jumbo" && !url.startsWith(origin+"/search/")))return result;
@@ -23,12 +24,12 @@ async function readStore(browser:Browser,store:Store,query:string):Promise<Resul
       return route.continue();
     });
     const page=await context.newPage();
-    const response=await page.goto(url,{timeout:16000,waitUntil:"domcontentloaded"});
+    const response=await page.goto(url,{timeout:quick?9000:16000,waitUntil:"domcontentloaded"});
     if(!response?.ok()||new URL(page.url()).origin!==origin)return result;
     const blocked=async()=>/captcha|access denied|robot check|just a moment|attention required|sorry, you have been blocked|enter the characters you see/i.test(await page.title()+" "+(await page.locator("body").innerText({timeout:2000})).slice(0,850));
     if(await blocked())return result;
     if(store.name!=="Amazon.ae"){
-      await page.locator('a[href*="/product/"],[class*="product-card"],[class*="product-item"],[class*="product-name"],[class*="product-price"]').first().waitFor({state:"attached",timeout:8000}).catch(()=>{});
+      await page.locator('a[href*="/product/"],[class*="product-card"],[class*="product-item"],[class*="product-name"],[class*="product-price"]').first().waitFor({state:"attached",timeout:quick?2500:8000}).catch(()=>{});
     }
     if(await blocked()||new URL(page.url()).origin!==origin)return result;
     const html=await page.content();
@@ -64,7 +65,7 @@ async function readStore(browser:Browser,store:Store,query:string):Promise<Resul
         if(!unique.has(link.href))unique.set(link.href,{source:store.name,title:card.title,url:link.href,currency:"AED",price});
       }
     }
-    return {...result,available:true,listings:[...unique.values()].sort((a,b)=>a.price-b.price).slice(0,15)};
+    return {...result,available:true,listings:[...unique.values()].sort((a,b)=>productMatchScore(b.title,query)-productMatchScore(a.title,query)||a.price-b.price).slice(0,15)};
   }catch{return result;}
   finally{await context.close().catch(()=>{});}
 }
@@ -76,7 +77,15 @@ async function render(query:string){
   const {chromium:engine}=runtime("playwright-core") as typeof import("playwright-core");
   const browser=await engine.launch({executablePath:await chromium.executablePath(),args:chromium.args.filter(arg=>arg!=="--single-process"),headless:true});
   try{
-    return await Promise.all(vendors.map(store=>readStore(browser,store,query)));
+    return await Promise.all(vendors.map(async store=>{
+      const initial=await readStore(browser,store,query);
+      const alternate=alternateProductQuery(query);
+      if(!initial.available||initial.listings.length||!alternate)return initial;
+      try {
+        const retry=await readStore(browser,store,query,alternate,true);
+        return retry.listings.length?retry:initial;
+      }catch{return initial;}
+    }));
   }finally{await browser.close().catch(()=>{});}
 }
 export async function dubaiPrices(query:string){
