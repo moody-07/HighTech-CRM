@@ -276,7 +276,7 @@ export async function createQuotationPdf(quote: Quotation, format: PdfFormat, se
   const fields = settings.exportFields;
   const totals = calculateQuoteTotals(quote);
   const optionalRows = quotePdfVisibility(quote);
-  const discountAmount = quote.items.reduce((sum, item) => sum + quoteLineTotal(item, quote.fxRate) * Math.max(0, item.lineDiscountPercent ?? 0) / 100, 0);
+  const discountAmount = totals.discountAmount;
   const showTax = !technical && fields.showTax && optionalRows.tax;
   const showDiscount = !technical && fields.showDiscount && optionalRows.discount;
   const supplier = resolveSupplierInfo(settings, quote);

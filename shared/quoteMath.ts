@@ -6,6 +6,7 @@ export interface QuoteTotals {
   subtotal: number;
   shippingTotal: number;
   taxAmount: number;
+  discountAmount: number;
   total: number;
   costInQuoteCurrency: number;
 }
@@ -35,11 +36,13 @@ export function calculateQuoteTotals(quote: Pick<Quotation, "items" | "fxRate" |
   let costSubtotal = 0;
   let itemSubtotal = 0;
   let taxAmount = 0;
+  let discountAmount = 0;
   let shippingTotal = 0;
 
   for (const item of quote.items) {
     costSubtotal += quoteUnitCost(item, fxRate) * Math.max(0, item.quantity);
     const lineTotal = quoteLineTotal(item, fxRate);
+    discountAmount += lineTotal * Math.min(100, Math.max(0, item.lineDiscountPercent ?? 0)) / 100;
     itemSubtotal += lineTotal;
     shippingTotal += quoteShippingTotal(item);
     taxAmount += lineTotal * Math.max(0, item.lineTaxPercent ?? quote.taxPercent) / 100;
@@ -52,19 +55,15 @@ export function calculateQuoteTotals(quote: Pick<Quotation, "items" | "fxRate" |
     subtotal,
     shippingTotal,
     taxAmount,
-    total: subtotal + taxAmount,
+    discountAmount,
+    total: subtotal + taxAmount - discountAmount,
     costInQuoteCurrency: costSubtotal,
   };
 }
 
 export function quotePdfVisibility(quote: Pick<Quotation, "items" | "fxRate" | "taxPercent">): { tax: boolean; discount: boolean } {
-  const fxRate = Number.isFinite(quote.fxRate) && quote.fxRate > 0 ? quote.fxRate : 1;
   const totals = calculateQuoteTotals(quote);
-  const discountAmount = quote.items.reduce((sum, item) => {
-    const percent = Math.max(0, item.lineDiscountPercent ?? 0);
-    return sum + quoteLineTotal(item, fxRate) * percent / 100;
-  }, 0);
-  return { tax: totals.taxAmount > 0.005, discount: discountAmount > 0.005 };
+  return { tax: totals.taxAmount > 0.005, discount: totals.discountAmount > 0.005 };
 }
 
 export function quoteCurrencyConversionFactor(source: CurrencyCode, target: "USD" | "IQD", fxRate: number, usdToIqdRate: number): number {

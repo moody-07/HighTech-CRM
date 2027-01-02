@@ -1,3 +1,4 @@
+import { registerPowerBiFeed } from "./powerBiFeed";
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import express from "express";
@@ -246,6 +247,12 @@ async function persistSharePointCustomerRows(rows: unknown[]): Promise<{ count: 
 }
 
 export function registerQuoteApi(app: Express) {
+  registerPowerBiFeed(app, async req => {
+    const user = await getIdentity(req);
+    if (!user || user.mustChangePassword) return false;
+    const current = await loadState();
+    return current.persistent && roleFlags(user, current.state).isAdmin;
+  });
   app.post("/api/crm/auth/change-password", async (req, res) => {
     const user = await getIdentity(req);
     if (!user?.authUserId) {

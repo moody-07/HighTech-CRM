@@ -18,6 +18,11 @@ describe("quotation shipping", () => {
     expect(totals.taxAmount).toBeCloseTo(55);
     expect(totals.total).toBeCloseTo(628);
   });
+  it("subtracts the line discount once after shipping and tax", () => {
+    const line = { ...item(2, 4), lineDiscountPercent: 10 };
+    const totals = calculateQuoteTotals({ items: [line], fxRate: 1, taxPercent: 5 });
+    expect(totals).toMatchObject({ subtotal: 228, taxAmount: 11, discountAmount: 22, total: 217 });
+  });
   it("treats missing and negative shipping as zero", () => {
     expect(quoteShippingTotal(item(2))).toBe(0);
     expect(quoteShippingTotal(item(2, -5))).toBe(0);
