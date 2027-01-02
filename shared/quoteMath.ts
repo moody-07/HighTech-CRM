@@ -33,25 +33,26 @@ export function quoteShippingTotal(item: QuoteItem): number {
 export function calculateQuoteTotals(quote: Pick<Quotation, "items" | "fxRate" | "taxPercent">): QuoteTotals {
   const fxRate = Number.isFinite(quote.fxRate) && quote.fxRate > 0 ? quote.fxRate : 1;
   let costSubtotal = 0;
-  let subtotal = 0;
+  let itemSubtotal = 0;
   let taxAmount = 0;
   let shippingTotal = 0;
 
   for (const item of quote.items) {
     costSubtotal += quoteUnitCost(item, fxRate) * Math.max(0, item.quantity);
     const lineTotal = quoteLineTotal(item, fxRate);
-    subtotal += lineTotal;
+    itemSubtotal += lineTotal;
     shippingTotal += quoteShippingTotal(item);
     taxAmount += lineTotal * Math.max(0, item.lineTaxPercent ?? quote.taxPercent) / 100;
   }
 
+  const subtotal = itemSubtotal + shippingTotal;
   return {
     costSubtotal,
-    markupAmount: subtotal - costSubtotal,
+    markupAmount: itemSubtotal - costSubtotal,
     subtotal,
     shippingTotal,
     taxAmount,
-    total: subtotal + shippingTotal + taxAmount,
+    total: subtotal + taxAmount,
     costInQuoteCurrency: costSubtotal,
   };
 }

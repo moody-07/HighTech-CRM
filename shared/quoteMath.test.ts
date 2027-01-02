@@ -4,7 +4,7 @@ import type { QuoteItem } from "./quotes";
 
 const item = (quantity: number, shipping?: number): QuoteItem => ({
   id: "item", source: "write_in", sku: "", description: "Item",
-  quantity, unitCost: 100, markupPercent: 10, shipCostPerUnit: shipping,
+  quantity, unitCost: 100, salePrice: 110, markupPercent: 10, shipCostPerUnit: shipping,
 });
 
 describe("quotation shipping", () => {
@@ -12,8 +12,9 @@ describe("quotation shipping", () => {
     const first = item(3, 5);
     const totals = calculateQuoteTotals({ items: [first, item(2, 4)], fxRate: 1, taxPercent: 10 });
     expect(quoteShippingTotal(first)).toBe(15);
+    expect(totals.markupAmount).toBeCloseTo(50);
     expect(totals.shippingTotal).toBe(23);
-    expect(totals.subtotal).toBeCloseTo(550);
+    expect(totals.subtotal).toBeCloseTo(573);
     expect(totals.taxAmount).toBeCloseTo(55);
     expect(totals.total).toBeCloseTo(628);
   });
