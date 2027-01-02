@@ -6,11 +6,11 @@ const settingsUrl = "/api/crm/admin/power-bi";
 const datasets = {
   Quotations: {
     path: "quotations",
-    schema: "quoteId=text, number=text, customer=text, status=text, currency=text, createdAt=text, costSubtotal=number, markupAmount=number, subtotal=number, shippingTotal=number, discountAmount=number, taxAmount=number, total=number",
+    schema: "quoteId=nullable text, number=nullable text, customer=nullable text, status=nullable text, currency=nullable text, createdAt=nullable text, costSubtotal=nullable number, markupAmount=nullable number, subtotal=nullable number, shippingTotal=nullable number, discountAmount=nullable number, taxAmount=nullable number, total=nullable number",
   },
   "Quotation lines": {
     path: "quotation-lines",
-    schema: "quoteId=text, itemId=text, sku=text, description=text, currency=text, quantity=number, unitPrice=number, lineAmount=number, shippingTotal=number, discountAmount=number, taxAmount=number, total=number",
+    schema: "quoteId=nullable text, itemId=nullable text, sku=nullable text, description=nullable text, currency=nullable text, quantity=nullable number, unitPrice=nullable number, lineAmount=nullable number, shippingTotal=nullable number, discountAmount=nullable number, taxAmount=nullable number, total=nullable number",
   },
 } as const;
 
