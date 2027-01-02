@@ -67,14 +67,14 @@ in
         <p className="mt-3 text-xs">Basic username <code>powerbi</code> <button className={button} onClick={() => copy("powerbi", "Username")}>Copy username</button></p>
         {password && <div className="mt-2"><input className="max-w-full rounded border p-1 font-mono text-xs" readOnly type="password" aria-label="Generated reporting password" value={password} onFocus={e => e.target.select()}/> <button className={button} onClick={() => copy(password, "Password")}>Copy password</button></div>}
       </div>
-      <div><h3 className="font-semibold">2. Paste the query into Power BI Desktop</h3>
-        <p className="my-2 text-xs">Open Get data → Blank query → Advanced Editor. Replace the contents with this query and select Done. Choose Basic and enter the reporting credentials.</p>
+      <div><h3 className="font-semibold">2. Connect in Power BI online</h3>
+        <p className="my-2 text-xs">Select Create → Get data in <a className="font-semibold underline" href="https://app.powerbi.com/" target="_blank" rel="noopener noreferrer">Power BI online</a>. Search for Blank query, paste the copied query into the editor, then continue. Under Configure connection, choose Basic, enter the reporting username and password, and connect.</p>
         <label className="text-xs">Table <select className="rounded border p-1" value={dataset} onChange={e => setDataset(e.target.value as keyof typeof datasets)}>{Object.keys(datasets).map(name => <option key={name}>{name}</option>)}</select></label>
         <button className={button + " ml-2"} onClick={() => copy(query, "Power Query")}>Copy Power Query</button>
         <textarea aria-label="Power Query" readOnly value={query} rows={3} className="mt-2 w-full rounded border bg-slate-50 p-2 font-mono text-xs" onFocus={e => e.target.select()}/>
       </div>
     </div>
-    <p className="mt-4 text-xs">For item analysis, import both tables and relate Quotations[quoteId] to Quotation lines[quoteId] (one to many). After publishing, configure Basic credentials in the semantic model and run Refresh now before scheduling.</p>
+    <p className="mt-4 text-xs">For item analysis, import both tables and relate Quotations[quoteId] to Quotation lines[quoteId] (one to many). Choose Create a report and save it in your workspace. Run Refresh now on the semantic model before scheduling refresh.</p>
     <p className="mt-2 text-xs" role="status">{notice}</p>
   </section>;
 }
